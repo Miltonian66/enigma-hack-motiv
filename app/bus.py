@@ -3,6 +3,8 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 
+from app.cost import DialogCost
+
 AUD_USER = {"user", "user+debug", "both"}
 
 
@@ -12,6 +14,7 @@ class Channel:
     history: list = field(default_factory=list)
     queues: list = field(default_factory=list)
     t0: float = field(default_factory=time.time)
+    cost: DialogCost = field(default_factory=DialogCost)   # стоимость диалога: считается по событиям шины
 
 
 class Bus:
@@ -28,9 +31,13 @@ class Bus:
         ev = {"ts": int(time.time() * 1000), "dialog_id": dialog_id, "seq": c.seq, "type": type_,
               "audience": audience, "stage": stage, "payload": payload, "latency_ms": latency_ms}
         c.history.append(ev)
+        c.cost.observe(type_, payload, latency_ms)
         for q in c.queues:
             q.put_nowait(ev)
         return ev
+
+    def cost(self, dialog_id: str) -> DialogCost:
+        return self.ch.setdefault(dialog_id, Channel()).cost
 
     def subscribe(self, dialog_id: str) -> asyncio.Queue:
         c = self.ch[dialog_id]

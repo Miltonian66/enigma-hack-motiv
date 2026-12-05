@@ -1,0 +1,132 @@
+filters:
+  and:
+    - 'file.path.startsWith("Блоки/")'   # и вложенные папки блоков и шагов
+    - 'тип == "блок"'
+formulas:
+  цвет: 'if(автономность == 4, "🟩", if(автономность == 3, "🟨", if(автономность == 2, "🟧", if(автономность == 1, "🟥", "⬜"))))'
+  пятен: 'if(белые_пятна, белые_пятна.length, 0)'
+properties:
+  note.код:
+    displayName: "Код"
+  note.этап:
+    displayName: "Этап"
+  note.автономность:
+    displayName: "Автономность"
+  note.состояние:
+    displayName: "Состояние"
+  note.владелец:
+    displayName: "Владелец"
+  note.модель_сейчас:
+    displayName: "Модель сейчас"
+  note.модель_цель:
+    displayName: "Модель-цель"
+  formula.цвет:
+    displayName: ""
+  formula.пятен:
+    displayName: "⚠"
+  note.рычаг:
+    displayName: "Рычаг"
+  note.рычаг_как:
+    displayName: "Как двигает"
+  note.затраты_вид:
+    displayName: "Вид затрат"
+  note.затраты_группа:
+    displayName: "Группа"
+  note.затраты_руб:
+    displayName: "₽ (единица — по группе)"
+  note.люди_мин:
+    displayName: "Мин людей"
+  note.затраты_статус:
+    displayName: "Статус ₽"
+views:
+  - type: table
+    name: "Все блоки"
+    sort:
+      - property: код
+        direction: ASC
+    order:
+      - formula.цвет
+      - код
+      - file.name
+      - этап
+      - автономность
+      - состояние
+      - владелец
+      - модель_сейчас
+      - модель_цель
+      - formula.пятен
+  - type: table
+    name: "По автономности"
+    groupBy:
+      property: автономность
+      direction: ASC
+    order:
+      - formula.цвет
+      - код
+      - file.name
+      - состояние
+      - formula.пятен
+  - type: table
+    name: "Есть белые пятна"
+    filters: 'белые_пятна.length > 0'
+    order:
+      - formula.цвет
+      - код
+      - file.name
+      - белые_пятна
+  - type: table
+    name: "Блоки × рычаги"
+    groupBy:
+      property: рычаг
+      direction: ASC
+    order:
+      - formula.цвет
+      - код
+      - file.name
+      - рычаг_как
+      - затраты_вид
+      - затраты_группа
+      - затраты_руб
+      - люди_мин
+      - затраты_статус
+    # суммы ₽ здесь нет: в одной группе рычага смешаны COGS, COGS1st и налог «на оплату» — их сумма не имеет смысла
+    summaries:
+      люди_мин: Sum
+  - type: table
+    name: "Себестоимость"
+    # только ежемесячная: налог «на оплату» стоит и у первой оплаты, и у продления — сумма посчитала бы его дважды
+    filters: 'затраты_вид == "ежемесячная"'
+    sort:
+      - property: код
+        direction: ASC
+    order:
+      - код
+      - file.name
+      - рычаг
+      - затраты_группа
+      - затраты_руб
+      - люди_мин
+      - затраты_статус
+      - затраты_состав
+    summaries:
+      затраты_руб: Sum
+      люди_мин: Sum
+  - type: table
+    name: "Расходы по группам"
+    # COGS, COGS1st, Acq, Fix — у каждой своя единица, поэтому без суммы: итоги по группам считает страница карты
+    filters: 'затраты_группа && затраты_группа != "нет"'
+    groupBy:
+      property: затраты_группа
+      direction: ASC
+    sort:
+      - property: код
+        direction: ASC
+    order:
+      - formula.цвет
+      - код
+      - file.name
+      - затраты_вид
+      - затраты_руб
+      - люди_мин
+      - затраты_статус
+      - затраты_состав

@@ -14,6 +14,20 @@
     return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(body || {}) });
   }
 
+  // строка «стоимость диалога» под шапкой: мелко и серо, видна и абоненту (цена диалога — критерий кейса)
+  var costEl = el('div', 'cost', 'стоимость диалога: 0,00 ₽'); costEl.id = 'cost';
+  if (chat.parentNode && chat.parentNode.insertBefore) chat.parentNode.insertBefore(costEl, chat);
+  function rub(v) {
+    if (v == null) return '—';
+    if (v > 0 && v < 0.0001) return '<0,0001 ₽';
+    return (v >= 0.1 || v === 0 ? v.toFixed(2) : v >= 0.001 ? v.toFixed(3) : v.toFixed(4)).replace('.', ',') + ' ₽';
+  }
+  function onCost(ev) {
+    var p = ev.payload || {};
+    costEl.textContent = 'стоимость диалога: ' + (p.price_known === false ? 'не меньше ' : '') + rub(p.dialog_total_rub);
+    costEl.title = 'последний ответ: ' + rub(p.last_turn_rub) + (p.llm_calls ? ' · вызовов LLM: ' + p.llm_calls + (p.model ? ' (' + p.model + ')' : '') : '');
+  }
+
   // ---- лента: видно последние VISIBLE блоков, старые свёрнуты
   function layout() {
     var hidden = Math.max(0, units.length - VISIBLE);
@@ -177,6 +191,7 @@
     if (ev.type === 'stage') onStage(ev);
     else if (ev.type === 'message') onMessage(ev);
     else if (ev.type === 'card') onCard(ev);
+    else if (ev.type === 'cost') onCost(ev);
     else if (ev.type === 'handoff') onHandoff(ev);
     else if (ev.type === 'action') { var p = ev.payload || {}; if (p.text) { var t = botTurn(); t.body.appendChild(el('div', 'text', p.text)); layout(); } }
     renderDbg();
@@ -203,6 +218,7 @@
   function resetChat() {
     chat.textContent = ''; units = []; fade = null; turn = null; expanded = false;
     window.Dbg.reset(); renderDbg(); $('handoff').hidden = true; setChips(DEFAULT_CHIPS);
+    costEl.textContent = 'стоимость диалога: 0,00 ₽'; costEl.title = '';
   }
   function send(text) {
     text = (text || '').trim(); if (!text) return;

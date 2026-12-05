@@ -1,0 +1,19 @@
+{
+  "dialogs": 150,
+  "decisions": {
+    "self": 122,
+    "handoff": 20,
+    "clarify": 8
+  },
+  "c2_calls": 63,
+  "g_calls": 5,
+  "extract_calls": 16,
+  "tokens": 4788,
+  "stand_calls": 387,
+  "handoff": 20,
+  "actions_confirmed": 4,
+  "cpu_s": 0.838,
+  "threshold": 0.9308411644950664,
+  "c2_share": 0.42,
+  "mock": "прогон на моке: LLM-заглушка, usage = 57 токенов/вызов (замер C2 GigaChat-2-Pro); стенд — мок в процессе"
+}

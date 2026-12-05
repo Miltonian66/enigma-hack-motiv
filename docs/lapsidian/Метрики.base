@@ -1,0 +1,64 @@
+filters:
+  and:
+    - 'file.inFolder("Метрики")'
+    - 'тип == "метрика"'
+properties:
+  note.рычаг:
+    displayName: "Рычаг"
+  note.значение:
+    displayName: "Значение"
+  note.значение_вилка:
+    displayName: "Вилка"
+  note.цель:
+    displayName: "Цель"
+  note.лучше:
+    displayName: "Лучше"
+  note.единица:
+    displayName: "Единица"
+  note.срез:
+    displayName: "Срез"
+  note.статус:
+    displayName: "Статус"
+  note.на_дату:
+    displayName: "На дату"
+  note.считает:
+    displayName: "Считает"
+  note.блоки:
+    displayName: "Блоки"
+  note.строки:
+    displayName: "Сценарии"
+views:
+  - type: table
+    name: "Все метрики"
+    groupBy:
+      property: рычаг
+      direction: ASC
+    order:
+      - file.name
+      - значение
+      - значение_вилка
+      - цель
+      - лучше
+      - единица
+      - срез
+      - статус
+      - на_дату
+      - считает
+      - блоки
+  - type: table
+    name: "Нет данных"
+    filters: 'статус == "нет данных"'
+    order:
+      - file.name
+      - рычаг
+      - источник
+      - считает
+  - type: table
+    name: "Есть сценарии"
+    filters: 'строки.length > 0'
+    order:
+      - file.name
+      - значение_вилка
+      - строки
+      - статус
+      - источник

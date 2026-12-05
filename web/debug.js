@@ -21,6 +21,7 @@
     return e;
   }
   function sec_(title) { var s = el('div', 'sec'); s.appendChild(el('h3', null, title)); return s; }
+  function rubs(v) { return v == null ? 'цена: уточнить' : (v >= 0.1 || v === 0 ? v.toFixed(2) : v >= 0.001 ? v.toFixed(3) : v.toFixed(5)).replace('.', ',') + ' ₽'; }
   function pretty(v) { return typeof v === 'string' ? v : JSON.stringify(v, null, 2); }
   function by(type) { return evs.filter(function (e) { return e.type === type; }); }
 
@@ -147,6 +148,22 @@
       root.appendChild(s);
     }
 
+    // стоимость диалога: разбивка по шагам (токены из usage × тариф app/pricing.py)
+    var cs = by('cost_steps').slice(-1)[0];
+    if (cs) {
+      s = sec_('Стоимость диалога по шагам'); p = cs.payload || {};
+      var ct = el('table');
+      (p.steps || []).forEach(function (x) {
+        var tr = el('tr');
+        tr.appendChild(el('td', null, 'ход ' + x.turn + ' · ' + x.step + (x.model ? ' · ' + x.model : '')));
+        tr.appendChild(el('td', null, (x.kind === 'llm' ? x.tokens_in + '→' + x.tokens_out + ' ток · ' : '') + rubs(x.rub) + ' (' + x.label + ')'));
+        ct.appendChild(tr);
+      });
+      s.appendChild(ct);
+      if (p.pricing) s.appendChild(el('div', null, p.pricing.note));
+      root.appendChild(s);
+    }
+
     // сверка чисел
     var nc = by('number_check');
     if (nc.length) {
@@ -193,7 +210,7 @@
     var total = sp.total_ms != null ? sp.total_ms : rel(evs[evs.length - 1]);
     var box = el('div', 'sum');
     [['до первого статуса', first != null ? sec(first) : '–'], ['всего', sec(total)],
-     ['цена диалога', sp.cost != null ? String(sp.cost).replace('.', ',') + ' ₽' : '–']].forEach(function (x) {
+     ['цена диалога', sp.cost != null ? rubs(sp.cost) : '–']].forEach(function (x) {
       var d = el('div', null, x[0]); d.appendChild(el('b', null, x[1])); box.appendChild(d);
     });
     root.appendChild(box);

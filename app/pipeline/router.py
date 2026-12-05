@@ -3,6 +3,7 @@ import asyncio
 import re
 import time
 
+from app.bus import bus
 from app.guard import canary, injection, numbers, owner
 from app.pipeline import classify, llm
 from app.pipeline.decision import decide
@@ -95,7 +96,12 @@ def _texts(reply: Reply) -> list:
 def _publish(ctx, reply: Reply, nums):
     s = ctx.session
     s.emit("message", {"text": reply.text, "cards": reply.cards, "chips": reply.chips}, "user", stage="answer")
-    s.emit("summary", {"first_status_ms": ctx.first_status_ms, "total_ms": ctx.ms()}, "debug", stage="done")
+    meter = bus.cost(s.dialog_id)
+    cost_ev = meter.close_turn()
+    s.emit("cost", cost_ev, "user+debug", stage="cost")     # итог хода: абонент видит строку «стоимость диалога»
+    s.emit("cost_steps", meter.steps_payload(), "debug", stage="cost")
+    s.emit("summary", {"first_status_ms": ctx.first_status_ms, "total_ms": ctx.ms(), "cost": cost_ev["dialog_total_rub"]},
+           "debug", stage="done")
 
 
 async def _finish(ctx, intent, decision, reply: Reply) -> dict:

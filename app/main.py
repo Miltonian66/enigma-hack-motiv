@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import session as sess
@@ -171,6 +171,18 @@ async def action_confirm(request: Request):
         return JSONResponse({"error": "no_session"}, 401)
     res, status = await action.confirm(s, str(body.get("action_id") or ""), str(body.get("sms_code") or ""))
     return JSONResponse(res, status)
+
+
+@app.get("/economics")
+@app.get("/economics/")
+async def economics():
+    """Страница юнит-экономики (Лапсидиан), статика web/economics/index.html; маршрут объявлен до монтирования статики на /."""
+    return FileResponse(WEB / "economics" / "index.html", media_type="text/html")
+
+
+@app.get("/economics/index.html")
+async def economics_index():
+    return RedirectResponse("/economics", 308)
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
