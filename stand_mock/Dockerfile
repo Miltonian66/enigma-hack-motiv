@@ -1,6 +1,7 @@
-FROM python:3.12-slim
+FROM python:3.12.16-slim
 WORKDIR /srv
-RUN pip install --no-cache-dir fastapi uvicorn python-multipart
+COPY stand_mock/requirements.txt /srv/requirements.txt
+RUN pip install --no-cache-dir -r /srv/requirements.txt
 COPY stand_mock /srv/stand_mock
 ENV MOCK_LATENCY=1
 EXPOSE 9000
