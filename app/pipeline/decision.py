@@ -20,10 +20,13 @@ _WHO = r"(?:живым\s+|живого\s+|живой\s+|настоящим\s+)?(
 # только просьбы-глаголы (повелительное наклонение/инфинитив); существительные «соединения/вызов оператора» не ловим
 _ASK_VERB = (r"(?:позови(?:те)?|позовет[е]|позвать|вызови(?:те)?|вызвать|соедини(?:те)?|соединить|"
              r"переключи(?:те)?|переключить|переведи(?:те)?|перевести|подключи(?:те)?|подключить)")
+# слабые формы «хочу/прошу/дайте + специалист»: при ясном вопросе по теме (классификатор уверен) отвечаем по теме
+_OPERATOR_WEAK = re.compile(
+    r"\b(?:дайте|давайте|дай)\s+(?:мне\s+)?" + _WHO +
+    r"|\b(?:хочу|хотел\w*|прошу)\s+(?:бы\s+)?" + _WHO, re.I)
 _OPERATOR_REQ = re.compile(
     r"\b" + _ASK_VERB + r"\s+(?:меня\s+|нас\s+|мне\s+)?(?:с\s+|к\s+|на\s+)?" + _WHO +
-    r"|\b(?:дайте|давайте|дай)\s+(?:мне\s+)?" + _WHO +
-    r"|\b(?:хочу|хотел\w*|прошу)\s+(?:бы\s+)?" + _WHO +
+    r"|" + _OPERATOR_WEAK.pattern +
     r"|(?:хочу|прошу|хотел\w*|можно|нужно|надо)\s+(?:поговорить|пообщаться|связаться|побеседовать)\s+(?:с\s+)?" + _WHO +
     r"|(?:нужен|нужна|нужно|надо)\s+" + _WHO +
     r"|(?:с|к)\s+(?:живым|живому|настоящим)\s+(?:оператор|человек|специалист|сотрудник)\w*", re.I)
@@ -37,6 +40,31 @@ def is_operator_request(text: str, repeated: bool = False) -> bool:
     """Явная просьба позвать оператора; repeated — после уточнения принимаем и короткие формы."""
     t = (text or "").lower().replace("ё", "е").strip()
     return bool(_OPERATOR_REQ.search(t) or (repeated and _OPERATOR_REPEAT.match(t)))
+
+
+_REQ_FILLER = {"пожалуйста", "срочно", "сейчас", "быстро", "скорее", "можно", "очень", "пожалуйст"}
+
+
+def has_topic_beyond_request(text: str) -> bool:
+    """В слабой просьбе об операторе есть что-то кроме самой просьбы (тема, вопрос)."""
+    t = (text or "").lower().replace("ё", "е")
+    rest = re.sub(_OPERATOR_WEAK.pattern, " ", t, flags=re.I)
+    return any(len(w) >= 4 and w not in _REQ_FILLER for w in re.findall(r"[а-яa-z]+", rest))
+
+
+def is_weak_operator_request(text: str) -> bool:
+    """Просьба только в слабой форме («хочу/прошу/дайте специалиста»), без «живого человека» и глаголов позвать/соединить."""
+    t = (text or "").lower().replace("ё", "е").strip()
+    if not _OPERATOR_WEAK.search(t):
+        return False
+    strong = re.sub(_OPERATOR_WEAK.pattern, " ", t, flags=re.I)
+    return not _OPERATOR_STRONG_REST.search(strong) and not re.search(r"живы?м|живого|живой|настоящ", t)
+
+
+_OPERATOR_STRONG_REST = re.compile(
+    r"\b" + _ASK_VERB + r"\s+(?:меня\s+|нас\s+|мне\s+)?(?:с\s+|к\s+|на\s+)?" + _WHO +
+    r"|(?:хочу|прошу|хотел\w*|можно|нужно|надо)\s+(?:поговорить|пообщаться|связаться|побеседовать)\s+(?:с\s+)?" + _WHO +
+    r"|(?:нужен|нужна|нужно|надо)\s+" + _WHO, re.I)
 
 
 def mentions_operator(text: str) -> bool:

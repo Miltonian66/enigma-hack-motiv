@@ -7,7 +7,7 @@ from app.bus import bus
 from app.guard import canary, injection, numbers, owner
 from app.pipeline import classify, llm
 from app.guard import actions
-from app.pipeline.decision import _REFUND_ANY, decide, is_operator_request, mentions_operator
+from app.pipeline.decision import _REFUND_ANY, decide, is_operator_request, is_weak_operator_request, has_topic_beyond_request, mentions_operator
 from app.pipeline.normalize import normalize
 from app.scenarios import action, card, charges, handoff, internet
 from app.scenarios.common import Reply, card as mkcard, fmt_date, kb_search, money, register, row
@@ -201,7 +201,12 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     # явная просьба об операторе (и повторная после уточнения) -> handoff с резюме; голое «специалист» -> clarify
     repeated = getattr(s, "op_clarified", False)
     s.op_clarified = False
-    if is_operator_request(norm.text, repeated) or is_operator_request(text, repeated):
+    op_req = is_operator_request(norm.text, repeated) or is_operator_request(text, repeated)
+    if op_req and not repeated and (is_weak_operator_request(norm.text) or is_weak_operator_request(text)) and (
+            (intent != 0 and not c1["uncertain"]) or has_topic_beyond_request(norm.text)):
+        # «хочу специалиста по тарифам, какой у меня тариф?» — есть суть, идём по обычному пути (при неуверенности — уточнение/LLM)
+        op_req = False
+    if op_req:
         ctx.stage("Передаю оператору…", "handoff")
         reason = "абонент просит позвать оператора" + (" (повторно, после уточнения)" if repeated else "")
         ctx.emit("route", {"decision": "handoff", "reason": reason, "escalation": None, "risk": inj["high"]}, stage="route")
