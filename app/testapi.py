@@ -94,7 +94,10 @@ async def reset(request: Request):
         s = sess.store.by_dialog.pop(did, None)
         bus.drop(did)
         if s:
-            await s.close()
+            try:
+                await s.close()
+            except Exception:       # клиент стенда мог остаться в уже закрытом цикле событий: забываем и идём дальше
+                pass
             n += 1
     _CREATED.clear()
     return {"closed": n}

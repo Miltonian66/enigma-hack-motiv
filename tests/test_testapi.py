@@ -75,14 +75,14 @@ def test_session_chat_reset(monkeypatch):
     server.reset()
     monkeypatch.setattr(sess, "stand_factory",
                         lambda msisdn, on_event: StandClient(msisdn, base_url="http://stand", transport=ASGI, on_event=on_event))
-    c = local()
-    assert c.post("/api/test/session", headers=H, json={"msisdn": "bad"}).status_code == 422
-    r = c.post("/api/test/session", headers=H, json={"msisdn": "9000000008"})
-    assert r.status_code == 200
-    did = r.json()["dialog_id"]
-    r = c.post("/api/chat", json={"dialog_id": did, "text": "Сколько у меня на счету?"})
-    fin = json.loads(r.text.strip().split("\n")[-1])
-    assert fin["intent_id"] == 15
-    ev = c.post("/api/test/reset", headers=H).json()
-    assert ev["closed"] == 1
-    assert c.post("/api/chat", json={"dialog_id": did, "text": "привет"}).status_code == 403
+    with local() as c:   # один event loop на все запросы: сессия закрывается в том же цикле, где открыта
+        assert c.post("/api/test/session", headers=H, json={"msisdn": "bad"}).status_code == 422
+        r = c.post("/api/test/session", headers=H, json={"msisdn": "9000000008"})
+        assert r.status_code == 200
+        did = r.json()["dialog_id"]
+        r = c.post("/api/chat", json={"dialog_id": did, "text": "Сколько у меня на счету?"})
+        fin = json.loads(r.text.strip().split("\n")[-1])
+        assert fin["intent_id"] == 15
+        ev = c.post("/api/test/reset", headers=H).json()
+        assert ev["closed"] == 1
+        assert c.post("/api/chat", json={"dialog_id": did, "text": "привет"}).status_code == 403
