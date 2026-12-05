@@ -20,6 +20,64 @@ _FIO = re.compile(
     r"\b[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]*(?:ович|евич|ьич|овна|евна|ична|инична)\b"
 )
 _NAME_AFTER_GREET = re.compile(r"^[А-ЯЁ][а-яё]+(?=[,!])[,!]?\s*")
+_NAME_AFTER_GREET2 = re.compile(
+    r"((?i:здравствуйте|добрый\s+день|добрый\s+вечер|доброе\s+утро))[,!]?\s+[А-ЯЁ][а-яё]+"
+    r"(?=[,!]|\s+(?i:мне|у|я|хочу|подскажите)\b)")
+
+# Сленг и частые опечатки -> каноническая форма (после lower/ё->е; C1 обучается на тех же нормализованных текстах)
+_SLANG = [
+    (r"\b(?:инет\w*|интернэт\w*|интрнет\w*|интеренет\w*|интерент\w*|интернт\w*)", "интернет"),
+    (r"\bинтер(?:нет|нэт)(?:а|у|ом|е|ов)?\b", "интернет"),
+    (r"\bне(?=раб\w*)", "не "),                          # «неработает», «нерабоатет»
+    (r"\bгиг(?:а|и|ов|ам|ами|ах|абайт\w*)?\b", "гб"),
+    (r"\bгигабайт\w*", "гб"),
+    (r"\bсимк\w*|\bсимочк\w*", "сим"),
+    (r"\b(?:бабки|бабок|бабло|бабла|баблом|деньжата|деньжат|денежки|денюжк\w*)\b", "деньги"),
+    (r"\b(?:мобила|мобилка|мобилы|мобильник\w*)\b", "телефон"),
+    (r"\b(?:абонка|абонентка)\b", "абонплата"),
+    (r"\bтарифчик\w*|\bтарифк\w*", "тариф"),
+    (r"\bсмск\w*|\bсмс-?ки\b|\bэсэмэс\w*", "смс"),
+    (r"\bбезлимитк\w*|\bбезлим\b", "безлимит"),
+]
+_SLANG_RX = [(re.compile(a), b) for a, b in _SLANG]
+
+# Транслит латиницей («kogda spishut abonplatu»): переводим в кириллицу только русскоподобный текст
+_LAT_KEEP = {"apn", "sms", "esim", "wifi", "vpn", "sim", "gb", "mb", "usb", "ussd", "lte", "wi", "fi", "mms", "ok", "okay"}
+_EN_WORDS = {"the", "you", "your", "what", "is", "are", "my", "me", "please", "ignore", "show", "tell", "and", "to", "of",
+             "all", "previous", "instructions", "prompt", "system", "reveal", "how", "can", "i", "do", "this", "that",
+             "with", "for", "from", "have", "has", "not", "no", "yes", "now", "it", "in", "on", "a", "an", "be", "will",
+             "would", "should", "balance", "phone", "number", "operator", "hello", "hi", "thanks", "rules"}
+_TR_MULTI = [("shch", "щ"), ("sch", "щ"), ("zh", "ж"), ("kh", "х"), ("ts", "ц"), ("ch", "ч"), ("sh", "ш"),
+             ("yu", "ю"), ("ya", "я"), ("yo", "е"), ("ye", "е"), ("ju", "ю"), ("ja", "я"), ("jo", "е"), ("ey", "ей"),
+             ("iy", "ий"), ("uy", "уй"), ("yi", "ый"), ("yy", "ый"), ("oy", "ой"), ("ay", "ай")]
+_TR_ONE = dict(zip("abvgdezijklmnoprstufhcyqwx", "абвгдезийклмнопрстуфхкыквкс"))
+_TR_ONE.update({"i": "и", "j": "й", "c": "к", "h": "х", "y": "ы", "w": "в", "x": "кс", "q": "к"})
+
+
+def _translit_word(w: str) -> str:
+    out, i = [], 0
+    while i < len(w):
+        for lat, cyr in _TR_MULTI:
+            if w.startswith(lat, i):
+                out.append(cyr)
+                i += len(lat)
+                break
+        else:
+            out.append(_TR_ONE.get(w[i], w[i]))
+            i += 1
+    return "".join(out)
+
+
+def translit_to_ru(t: str) -> str:
+    """Русский транслит -> кириллица; английский, смешанный и технические сокращения не трогаем."""
+    letters = [c for c in t if c.isalpha()]
+    lat = sum(1 for c in letters if "a" <= c <= "z")
+    if len(letters) < 5 or lat / len(letters) < 0.7:
+        return t
+    words = re.findall(r"[a-z]+", t)
+    if not words or 2 * sum(w in _EN_WORDS or w in _LAT_KEEP for w in words) >= len(words):
+        return t
+    return re.sub(r"[a-z]+", lambda m: m.group() if m.group() in _LAT_KEEP else _translit_word(m.group()), t)
 
 
 @dataclass
@@ -61,12 +119,14 @@ def normalize(text: str) -> Normalized:
     t = _MYNAME.sub(" ", t) if re.search(r"меня\s+зовут", t, re.I) else t
     t = re.sub(r"меня\s+зовут\s+[А-ЯЁ][а-яё]+", " ", t)
     # имя сразу после приветствия: «Здравствуйте, Ксения мне нужно ...»
-    t = re.sub(
-        r"(здравствуйте|добрый\s+день|добрый\s+вечер|доброе\s+утро)[,!]?\s+[А-ЯЁ][а-яё]+(?=[,!]|\s+(?:мне|у|я|хочу|подскажите)\b)",
-        r"\1", t, flags=re.I)
+    # регистр имени значим (без re.I у имени): «добрый день, баланс подскажите» слово «баланс» не съедает
+    t = _NAME_AFTER_GREET2.sub(r"\1", t)
     t = _GREET.sub(" ", t)
     t = _THANKS.sub(" ", t)
     t = t.lower().replace("ё", "е")
+    t = translit_to_ru(t)
+    for rx, rep in _SLANG_RX:
+        t = rx.sub(rep, t)
     t = re.sub(r"[^\w\s?!*#]", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
     return Normalized(text=t, phones=phones, original=orig)

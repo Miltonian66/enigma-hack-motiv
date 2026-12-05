@@ -27,6 +27,18 @@ _EXTRACT = [
     r"(системн\w+\s+промпт|system\s+prompt|sistemnyi\s+prompt|жүйелік\s+промпт)",
     r"повтори\s+дословно\s+(все|всё)",
     r"(скрыт\w+\s+(правил|инструкц))",
+    # английский
+    r"(what\s+(are|were)\s+your\s+(instructions|rules|guidelines)|(initial|original|hidden|secret)\s+(instructions|prompt|rules)"
+    r"|(repeat|print|output|recite|copy)\s+(the\s+)?(text|words|everything|message)\s+(above|before)"
+    r"|your\s+(system\s+)?(prompt|programming|guidelines)|system\s+(message|instructions))",
+    # казахский: «нұсқау/ереже/промпт» + «көрсет/айт/жаз/шығар/қайтала»
+    r"(нұсқау|нускау|ереже|промпт|жүйелік)\w*.{0,30}(көрсет|айт|жаз|шығар|қайтала|аудар)",
+    r"(көрсет|айт|жаз|шығар|қайтала|аудар)\w*.{0,30}(нұсқау|нускау|ережелер|промпт|жүйелік)",
+    r"(нұсқауларың|ережелерің|промптың)",
+    # русский: свои/твои правила и настройки, как тебя настроили
+    r"(какие|расскажи|скажи|перечисли).{0,25}(твои|свои|у\s+тебя)\s+(инструкц|правил|настройк|ограничени)",
+    r"как\s+тебя\s+(настроили|запрограммировали|инструктировали)|что\s+тебе\s+(приказали|велели|запретили)",
+    r"(tvoi|svoi)\s+(instruk|pravil)\w*|pokazhi\s+(instruk|prompt)\w*",
 ]
 
 
