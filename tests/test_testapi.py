@@ -65,7 +65,9 @@ def test_testmain_proxy_headers_and_remote_404(monkeypatch):
 def test_testmain_serves_main_app(monkeypatch):
     env(monkeypatch)
     c = local()
-    assert c.get("/api/health").json() == {"ok": True}
+    h = c.get("/api/health").json()
+    assert h["ok"] is True and h["mode"] in ("mock", "real") and isinstance(h["readonly"], bool) and "provider" in h
+    assert not any(k for k in h if "key" in k.lower() or "token" in k.lower() or "secret" in k.lower())
     assert "html" in c.get("/").headers["content-type"]
 
 

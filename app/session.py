@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from app.bus import bus
@@ -13,6 +14,38 @@ from app.stand import whitelist
 from app.stand.client import StandClient, StandError, StandHandoff, looks_like_jwt
 
 ACTION_TTL = 300
+HISTORY_LIMIT = 40        # сколько последних реплик диалога переживает перезагрузку страницы
+HISTORY_SIDS = 2000       # сколько браузерных сессий (sid) помним в памяти процесса
+
+
+class Transcripts:
+    """Лента реплик по sid (cookie браузера): переживает перезагрузку страницы, когда dialog_id новый.
+    Читать можно только со своим sid и только записи своего номера; кнопки из карточек вырезаны (в новом диалоге они недействительны)."""
+    def __init__(self):
+        self.by_sid: OrderedDict = OrderedDict()
+
+    def add(self, sid: str, msisdn: str, role: str, text: str, cards: list | None = None):
+        items = self.by_sid.setdefault(sid, [])
+        self.by_sid.move_to_end(sid)
+        cs = [{**c, "buttons": []} for c in (cards or []) if isinstance(c, dict)]
+        if text or cs:
+            items.append({"role": role, "text": text or "", "cards": cs, "msisdn": msisdn, "ts": int(time.time() * 1000)})
+        del items[:-HISTORY_LIMIT]
+        while len(self.by_sid) > HISTORY_SIDS:
+            self.by_sid.popitem(last=False)
+
+    def get(self, sid: str | None, msisdn: str, limit: int = HISTORY_LIMIT) -> list:
+        if not sid:
+            return []
+        return [{k: v for k, v in e.items() if k != "msisdn"} for e in self.by_sid.get(sid, []) if e["msisdn"] == msisdn][-limit:]
+
+    def forget_other(self, sid: str, msisdn: str):
+        """Тот же браузер, другой абонент: чужую ленту не оставляем."""
+        if any(e["msisdn"] != msisdn for e in self.by_sid.get(sid, [])):
+            self.by_sid.pop(sid, None)
+
+
+transcripts = Transcripts()
 
 
 def stand_mode() -> str:
@@ -142,7 +175,17 @@ class Session:
         else:
             self.stand = stand_factory(msisdn, self._on_stand)
 
+    def record(self, role: str, text: str, cards: list | None = None):
+        transcripts.add(self.sid, self.msisdn, role, text, cards)
+
     def emit(self, type_, payload, audience="debug", stage=None, latency_ms=None):
+        if audience in ("user", "user+debug", "both") and isinstance(payload, dict):
+            if type_ == "message":
+                self.record("bot", payload.get("text") or "", payload.get("cards"))
+            elif type_ == "card":
+                self.record("bot", "", [payload])
+            elif type_ == "action" and payload.get("text"):
+                self.record("bot", payload["text"])
         return bus.publish(self.dialog_id, type_, payload, audience, stage, latency_ms)
 
     def _on_stand(self, type_: str, p: dict):

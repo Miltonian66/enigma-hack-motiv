@@ -11,7 +11,7 @@ from app.pipeline.decision import _REFUND_ANY, decide, is_operator_request, is_w
 from app.pipeline.normalize import normalize
 from app.scenarios import action, card, charges, handoff, internet
 from app.scenarios.common import Reply, card as mkcard, fmt_date, kb_search, money, register, row
-from app.stand.client import StandError, StandHandoff
+from app.stand.client import SessionExpired, StandError, StandHandoff
 
 INTENT_NAMES = {0: "Непонятно", 1: "Интернет не работает", 2: "Узнать тариф", 3: "Нет связи", 4: "Оспорить списание",
                 5: "Платёж не зачислился", 6: "Блокировка номера", 7: "Медленный интернет", 8: "Сменить тариф",
@@ -142,6 +142,7 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     norm = normalize(text)
     ctx.norm = norm
     s.history.append(text)
+    s.record("user", text[:2000])
     ctx.emit("normalize", {"original": text, "normalized": norm.text,
                            "numbers": [{"value": p["raw"], "own": p["digits"] == s.own_digits} for p in norm.phones]},
              stage="normalize", latency_ms=ctx.ms())
@@ -255,6 +256,10 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     except StandHandoff as e:
         reply = Reply(escalate=f"номер нельзя обслужить в чате ({e.code})")
         esc_decision = "handoff"   # вход 403 (абонент 12/13): абонента передаём оператору
+    except SessionExpired:
+        # токен WebView истёк: /handoff с ним тоже не примут, оператору не передаём; честно просим открыть чат заново
+        ctx.emit("route", {"decision": "self", "reason": "токен сессии истёк", "escalation": None}, stage="route")
+        return await _finish(ctx, intent, "self", Reply(handoff.TEXT_EXPIRED))
     except (StandError, asyncio.TimeoutError, OSError) as e:
         reply = Reply(escalate=f"стенд недоступен: {type(e).__name__}")
     except Exception as e:  # сценарий упал: не оставляем абонента без ответа

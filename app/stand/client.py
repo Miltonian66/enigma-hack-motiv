@@ -8,7 +8,7 @@ import json
 import os
 import re
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -39,18 +39,73 @@ class StandReadOnly(ActionNotAllowed):
     """STAND_READONLY=1: действия на стенде (check, confirm, payment/link, handoff) не вызываются."""
 
 
+class SessionExpired(StandError):
+    """Токен WebView истёк или отозван: паролем не входим, абоненту — «откройте чат заново»."""
+    def __init__(self, message: str = "токен сессии недействителен: откройте чат заново"):
+        super().__init__(message, 10120, 401)
+
+
+class ServiceUnavailable(ActionNotAllowed):
+    """Стенд ответил, что действие для абонента недоступно (available:false / can_* = false)."""
+
+
+class ConfirmMismatch(StandError):
+    """Ответ confirm говорит о другой услуге или другом действии, чем мы запрашивали."""
+
+
 class CheckParseError(StandError):
     """В ответе /services/check не нашли query_id: действие не продолжаем, абонента передаём оператору."""
 
 
-QUERY_ID_KEYS = ("query_id", "queryId", "id", "request_id")
+QUERY_ID_KEYS = ("query_id", "queryId")        # однозначные имена: пустое значение = ошибка, запасных ключей нет
+QUERY_ID_FALLBACK = ("id", "request_id")        # только если ни query_id, ни queryId в ответе нет вовсе
 URL_KEYS = ("url", "link", "payment_url", "paymentUrl")
 ACTION_METHODS = ("check_service_available", "confirm_service", "payment_link", "handoff_to_operator")
+ACTION_PATHS = ("/services/check", "/services/confirm", "/payment/link", "/handoff")
 DENIED_TTL = 120.0   # сек: отказ входа 10003/10030 помним, чтобы не ходить на стенд повторно
+
+
+def _says_unavailable(v) -> bool:
+    return v is False or (isinstance(v, str) and v.strip().lower() in ("false", "no", "0", "нет"))
 
 
 def readonly() -> bool:
     return os.environ.get("STAND_READONLY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _host_key(u: str) -> str:
+    """host[:port] в виде, как его отдаёт URL.host в браузере: нижний регистр, порт по умолчанию отброшен."""
+    p = urlparse(u)
+    host = (p.hostname or "").lower()
+    return host if p.port in (None, {"https": 443, "http": 80}.get(p.scheme)) else f"{host}:{p.port}"
+
+
+def _is_mock_mode() -> bool:
+    return (os.environ.get("STAND_MODE") or "mock") == "mock"
+
+
+MOCK_PAY_HOST = "stand.mock"   # мок отдаёт ссылки вида https://stand.mock/pay/<id>; настоящему стенду этот хост не нужен
+
+
+def _pay_hosts(base: str) -> list:
+    return [_host_key(base)] + ([MOCK_PAY_HOST] if _is_mock_mode() else [])
+
+
+def pay_policy(base: str | None = None) -> dict:
+    """Куда можно вести абонента по ссылке оплаты: только хост стенда и только https (в моке допустим http)."""
+    return {"hosts": _pay_hosts(base or os.environ.get("STAND_URL") or default_base_url()), "https_only": not _is_mock_mode()}
+
+
+def safe_pay_url(url: str, base: str) -> str | None:
+    """https и хост STAND_URL, без логина в адресе; иначе None. В моке допустим и http (STAND_URL мока — http)."""
+    try:
+        p = urlparse(url)
+        ok_scheme = p.scheme == "https" or (p.scheme == "http" and _is_mock_mode())
+        if not ok_scheme or p.username or p.password or not p.hostname:
+            return None
+        return url if _host_key(url) in _pay_hosts(base) else None
+    except ValueError:
+        return None
 
 
 def profile_ttl() -> float:
@@ -185,6 +240,7 @@ class StandClient:
         self._http = httpx.AsyncClient(base_url=base_url or default_base_url(), timeout=timeout, transport=transport)
         self._key = (str(self._http.base_url), re.sub(r"\D", "", msisdn)[-10:])
         self._denied: StandHandoff | None = None
+        self._expired: SessionExpired | None = None
         self._auth_lock = asyncio.Lock()
         d = _DENIED.get(self._key)
         if d and d[3] > time.time() and not self._external:
@@ -198,6 +254,10 @@ class StandClient:
         if not self._external:
             _DENIED[self._key] = (str(e), e.code, e.status, time.time() + DENIED_TTL)
 
+    def _expire(self, msg: str) -> SessionExpired:
+        self._expired = SessionExpired(msg)
+        return self._expired
+
     async def aclose(self):
         await self._http.aclose()
 
@@ -207,9 +267,11 @@ class StandClient:
         if any(rx.match(path) for rx in FORBIDDEN_PATHS):
             raise ActionNotAllowed(f"путь {path} запрещён агенту")
         name = name or path.strip("/")
-        self._guard_readonly(name)
         if self._denied is not None:
-            raise self._denied     # отказ входа уже получен: на стенд не ходим
+            raise self._denied     # отказ входа уже получен: честная причина (10003/10030) важнее режима проверки
+        if self._expired is not None:
+            raise self._expired    # токен WebView истёк: на стенд не ходим
+        self._guard_readonly(name, path)
         headers = {}
         if auth == "bearer":
             if not self._token:
@@ -219,7 +281,11 @@ class StandClient:
                     if not self._token:
                         await self.login()
             elif self._expires_at and time.time() > self._expires_at - 60:
-                await self._refresh_token()
+                if not self._external:
+                    await self._refresh_token()
+                elif time.time() >= self._expires_at:
+                    raise self._expire("токен сессии истёк: откройте чат заново")
+                # токен WebView обновить нельзя: до истечения остаётся жить меньше минуты — принимаем, стенд скажет 401
             headers["Authorization"] = f"Bearer {self._token}"
         args = kw.get("json") or kw.get("params") or {}
         self._on_event("tool_call", {"method": name, "args": args})
@@ -235,6 +301,8 @@ class StandClient:
                                        "status": resp.status_code, "raw": data if name != "profile" else {}})
         if resp.status_code >= 400:
             code = data.get("code") if isinstance(data, dict) else None
+            if resp.status_code == 401 and self._external and auth == "bearer":
+                raise self._expire("токен сессии отклонён стендом: откройте чат заново")
             if resp.status_code == 401 and code == 10120 and auth == "bearer" and retry:
                 await self._relogin()
                 return await self._request(http_method, path, name=name, retry=False, **kw)
@@ -278,7 +346,7 @@ class StandClient:
         if self._denied is not None:
             raise self._denied
         if self._external:
-            raise StandError("токен сессии недействителен: откройте чат заново", 10120, 401)
+            raise self._expire("токен сессии недействителен: откройте чат заново")
         if msisdn:
             self._msisdn = msisdn
         user = re.sub(r"\D", "", self._msisdn)[-10:]
@@ -290,7 +358,7 @@ class StandClient:
         if self._denied is not None:
             raise self._denied
         if self._external:
-            raise StandError("токен сессии истёк: откройте чат заново", 10120, 401)
+            raise self._expire("токен сессии истёк: откройте чат заново")
         if not self._refresh:
             return await self.login()
         try:
@@ -314,9 +382,10 @@ class StandClient:
         self._cache["profile"] = (time.monotonic(), data)
         return data
 
-    def _guard_readonly(self, name: str):
-        """STAND_READONLY=1: действия не уходят на стенд; причина — в событии tool_result (видно в панели отладки)."""
-        if name in ACTION_METHODS and readonly():
+    def _guard_readonly(self, name: str, path: str | None = None):
+        """STAND_READONLY=1: действия не уходят на стенд (проверка и по имени метода, и по пути);
+        причина — в событии tool_result (видно в панели отладки)."""
+        if (name in ACTION_METHODS or path in ACTION_PATHS) and readonly():
             msg = f"STAND_READONLY=1: действие {name} не вызывается (режим только чтения)"
             self._on_event("tool_result", {"method": name, "latency_ms": 0, "cache_hit": False, "status": 0,
                                            "readonly": True, "error": msg})
@@ -371,13 +440,14 @@ class StandClient:
         sid = int(service_id)
         a = (await self.get_billing()).available.get(sid)
         if a is not None and not a.get("can_activate" if op == "activate" else "can_deactivate"):
-            raise ActionNotAllowed(f"{op} {sid}: стенд не разрешает для абонента")
+            raise ServiceUnavailable(f"{op} {sid}: стенд не разрешает для абонента")
         r = await self._request("POST", "/services/check", name="check_service_available",
                                 json={"service_id": sid, "action": op})
-        qid = next((r[k] for k in QUERY_ID_KEYS if isinstance(r, dict) and r.get(k) not in (None, "", [], {})), None) \
-            if isinstance(r, dict) else None
-        if isinstance(qid, (dict, list, bool)):
-            qid = None
+        if isinstance(r, dict) and _says_unavailable(r.get("available")):
+            self._on_event("tool_result", {"method": "check_service_available", "latency_ms": 0, "cache_hit": False,
+                                           "error": "стенд ответил available=false"})
+            raise ServiceUnavailable(f"{op} {sid}: стенд ответил «недоступно»")
+        qid = self._query_id(r, sid)
         if qid is None:
             keys = sorted(r) if isinstance(r, dict) else type(r).__name__
             self._on_event("tool_result", {"method": "check_service_available", "latency_ms": 0, "cache_hit": False,
@@ -385,6 +455,23 @@ class StandClient:
             raise CheckParseError(f"в ответе check нет query_id (ключи: {keys})")
         self._pending[str(qid)] = (op, sid)
         return str(qid)
+
+    def _query_id(self, r, sid: int):
+        """query_id только из query_id/queryId. Запасные id/request_id — лишь если этих ключей в ответе нет вовсе
+        и значение не похоже на id услуги или номер абонента."""
+        if not isinstance(r, dict):
+            return None
+        keys = [k for k in QUERY_ID_KEYS if k in r]
+        if keys:
+            qid = r[keys[0]]
+        else:
+            qid = next((r[k] for k in QUERY_ID_FALLBACK if k in r), None)
+            if qid is not None and (str(qid).strip() in (str(sid), re.sub(r"\D", "", self._msisdn)[-10:])
+                                    or str(qid).strip() in {str(r.get(k)) for k in ("service_id", "msisdn", "subscriber_id")}):
+                qid = None
+        if qid in (None, "", [], {}) or isinstance(qid, (dict, list, bool)) or not str(qid).strip():
+            return None
+        return qid
 
     async def confirm_action(self, query_id: str, sms_code: str) -> dict:
         """POST /services/confirm. Без кода от абонента и выданного query_id невозможен."""
@@ -394,11 +481,30 @@ class StandClient:
         self._guard_readonly("confirm_service")
         if str(query_id) not in self._pending:
             raise ActionNotAllowed("unknown query_id")
+        op, sid = self._pending[str(query_id)]
         r = await self._request("POST", "/services/confirm", name="confirm_service",
                                 json={"query_id": str(query_id), "verify_code": code})
         self._pending.pop(str(query_id), None)
         self.reset_cache()
+        self._check_confirm(r, op, sid)
         return r
+
+    @staticmethod
+    def _check_confirm(r, op: str, sid: int):
+        """Ответ confirm должен говорить про ту же услугу и то же действие, что мы запрашивали (если стенд их назвал)."""
+        if not isinstance(r, dict):
+            return
+        for k in ("service_id", "serviceId"):
+            if r.get(k) not in (None, ""):
+                try:
+                    same = int(str(r[k]).strip()) == int(sid)
+                except ValueError:
+                    same = False
+                if not same:
+                    raise ConfirmMismatch(f"confirm ответил про услугу {r[k]!r}, запрашивали {sid}")
+        a = r.get("action")
+        if isinstance(a, str) and a.strip().lower() in ("activate", "deactivate") and a.strip().lower() != op:
+            raise ConfirmMismatch(f"confirm ответил действием {a!r}, запрашивали {op}")
 
     # совместимость со старым интерфейсом
     async def check_service_available(self, action: str, service_code) -> dict:
@@ -444,7 +550,12 @@ class StandClient:
         if not url:
             raise StandError("в ответе payment/link нет ссылки", None)
         url = url.strip()
-        if not re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", url):   # относительная ссылка -> на хост стенда, не на наш
-            base = os.environ.get("STAND_URL") or str(self._http.base_url)
-            url = urljoin(base.rstrip("/") + "/", url)
-        return url
+        base = os.environ.get("STAND_URL") or str(self._http.base_url)
+        if not re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", url) and not url.startswith("//"):
+            url = urljoin(base.rstrip("/") + "/", url)   # относительная ссылка -> на хост стенда, не на наш
+        safe = safe_pay_url(url, base)
+        if safe is None:
+            self._on_event("tool_result", {"method": "payment_link", "latency_ms": 0, "cache_hit": False,
+                                           "error": "ссылка оплаты отклонена: не https или не хост стенда"})
+            raise StandError("ссылка на оплату не с хоста стенда или не https", None)
+        return safe

@@ -5,7 +5,7 @@ import re
 
 from app.guard.summary import sanitize_quote
 from app.scenarios.common import Reply, money
-from app.stand.client import StandHandoff, StandReadOnly
+from app.stand.client import SessionExpired, StandHandoff, StandReadOnly
 
 USER_TEXT = "Передала ваш вопрос оператору: он видит ваш вопрос и результаты проверок. Ответ придёт в этом чате."
 TEXT_10003 = ("Номер отключён — обратитесь в офис продаж. Передать вопрос оператору из чата для этого номера нельзя.")
@@ -13,6 +13,7 @@ TEXT_10030 = ("Это корпоративный номер: обслужива�
               "Передать вопрос оператору из чата для этого номера нельзя.")
 TEXT_READONLY = ("Передача вопроса оператору сейчас отключена (режим проверки), ваш вопрос оператору не отправлен. "
                  "Попробуйте позже или обратитесь в офис продаж.")
+TEXT_EXPIRED = ("Сессия истекла: откройте чат заново из приложения. Ваш вопрос не отправлен, оператору ничего не передано.")
 TEXT_FAILED = ("Не получилось передать ваш вопрос оператору: система обращений сейчас недоступна, вопрос не отправлен. "
                "Напишите ещё раз чуть позже или обратитесь в офис продаж.")
 
@@ -24,6 +25,8 @@ def _quote(text: str) -> str:
 def failure_text(e: Exception) -> str:
     if isinstance(e, StandHandoff):
         return TEXT_10003 if e.code == 10003 else TEXT_10030
+    if isinstance(e, SessionExpired):
+        return TEXT_EXPIRED
     if isinstance(e, StandReadOnly):
         return TEXT_READONLY
     return TEXT_FAILED

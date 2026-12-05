@@ -7,6 +7,7 @@
   var units = [], expanded = false, fade = null, turn = null;
   var dialogId = null, es = null, seen = {}, subscriber = null, gotMsg = false, demoTimers = [];
   var busy = false, lastText = '', watchdog = null, handoffOn = false, connOk = true;
+  var payPolicy = null;   // из /api/session: на какие хосты и по какой схеме можно вести по ссылке оплаты
   var DBG = DEMO;   // панель отладки: только если сервер сказал debug=true в ответе /api/session (или демо-режим)
   var SUBS = [];   // список абонентов приходит с сервера (конфиг), только в debug
   var DEFAULT_CHIPS = [{ label: 'Другой вопрос', text: 'У меня другой вопрос' }, { label: 'Позвать оператора', text: 'Позовите оператора' }];
@@ -166,9 +167,12 @@
     var fail2 = function () { btn.disabled = false; btn.textContent = label; cardErr(card, 'Не удалось отправить запрос. Попробуйте ещё раз.'); };
     var done = function (res) {
       if (res && res.url) {   // пополнение: ссылка на оплату вместо SMS
-        var a = el('a', 'pay', 'Перейти к оплате'); a.href = res.url; a.target = '_blank'; a.rel = 'noopener';
+        var safe = safePayUrl(res.url);
+        if (!safe) { btn.disabled = false; btn.textContent = label; cardErr(card, 'Ссылка на оплату выглядит небезопасно, поэтому я её не показываю. Попробуйте позже или позовите оператора.'); return; }
+        var a = el('a', 'pay', 'Перейти к оплате'); a.href = safe; a.target = '_blank'; a.rel = 'noopener noreferrer';
         card.appendChild(a); layout(); return;
       }
+      if (res && res.error === 'unavailable') { btn.disabled = false; btn.textContent = label; cardErr(card, 'Сейчас это действие для вашего номера недоступно. Код не отправлялся.'); return; }
       if (!res || !res.action_id) { fail2(); return; }
       btn.textContent = label; showSms(card, res.action_id);
     };
@@ -176,6 +180,17 @@
     api('/api/action/request', { service_code: act.service_code, op: act.op })
       .then(function (r) { return r.json(); }).then(done)
       .catch(fail2);
+  }
+  // ссылка на оплату: только https (http — только если сервер так разрешил, мок) и только хост стенда
+  function safePayUrl(u) {
+    try {
+      var p = new URL(String(u));
+      var pol = payPolicy;
+      if (!pol || !Array.isArray(pol.hosts)) return null;
+      if (p.protocol !== 'https:' && !(p.protocol === 'http:' && pol.https_only === false)) return null;
+      if (p.username || p.password) return null;
+      return pol.hosts.indexOf(p.host.toLowerCase()) >= 0 ? p.href : null;
+    } catch (e) { return null; }
   }
   function cardErr(card, msg) {
     var old = card.querySelector('.err'); if (old) old.remove();
@@ -258,12 +273,13 @@
         return j;
       });
     }).then(function (j) {
-      dialogId = j.dialog_id; seen = {};
+      dialogId = j.dialog_id; seen = {}; payPolicy = j.pay || null;
       DBG = DEMO || j.debug === true;
       SUBS = DBG && Array.isArray(j.subscribers) ? j.subscribers : [];
       if (!DBG) { dbgEl.hidden = true; leftEl.hidden = true; if (document.body && document.body.classList) document.body.classList.remove('dbgon'); }
       if (DBG) showDebug();
-      resetChat(); openEvents();
+      resetChat();
+      return loadHistory().then(openEvents);
     }).catch(function (e) {
       var m = e && e.text ? e.text
         : e && (e.status === 401 || e.status === 403) ? 'Не удалось начать диалог: сессия не распознана или истекла. Откройте чат заново из приложения.'
@@ -271,6 +287,22 @@
         : 'Не удалось начать диалог. Проверьте соединение и обновите страницу.';
       var t = botTurn(); clearTyping(t); t.body.appendChild(el('div', 'text warn-msg', m)); setBusy(false); layout();
     });
+  }
+  // история переживает перезагрузку страницы: сервер отдаёт последние реплики этого браузера и этого номера (без кнопок)
+  function loadHistory() {
+    return fetch('/api/history', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : { messages: [] }; })
+      .then(function (j) {
+        (j.messages || []).forEach(function (m) {
+          if (m.role === 'user') { addUnit(el('div', 'me', m.text || '')); turn = null; return; }
+          var t = botTurn();
+          if (m.text) t.body.appendChild(el('div', 'text', m.text));
+          (m.cards || []).forEach(function (c) { renderCard(t, c); });
+          turn = null;
+        });
+        turn = null; layout();
+      })
+      .catch(function () { turn = null; });
   }
   function resetChat() {
     chat.textContent = ''; units = []; fade = null; turn = null; expanded = false; handoffOn = false; lastText = ''; setBusy(false); setStatus();

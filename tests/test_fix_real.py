@@ -243,7 +243,7 @@ def test_check_without_query_id_goes_to_handoff_via_api(monkeypatch):
 
 @pytest.mark.parametrize("body,expect", [({"id": "x1", "url": "/pay/x1"}, "https://stand.example/pay/x1"),
                                          ({"link": "pay/x2"}, "https://stand.example/pay/x2"),
-                                         ({"url": "https://pay.example/z"}, "https://pay.example/z")])
+                                         ({"url": "https://stand.example/z"}, "https://stand.example/z")])
 def test_payment_link_relative_joined_with_stand_url(monkeypatch, body, expect):
     monkeypatch.setenv("STAND_URL", "https://stand.example")
     async def go():

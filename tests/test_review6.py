@@ -1,6 +1,6 @@
 """Ревью 6 (05.12): атакующие тесты на правки под настоящий стенд (ce97127).
 Стоп-правила «чужие данные» и «действие без подтверждения». Всё на моке, в процессе; стенд и LLM не вызываются.
-Подтверждённые дефекты помечены xfail(strict=True): тест начнёт проходить, когда дефект исправят."""
+Дефекты m1–m6 исправлены в fix-minors (05.12), xfail сняты."""
 import asyncio
 import base64
 import json
@@ -304,8 +304,6 @@ def test_b_401_mid_dialog_no_password_login_no_foreign_data(monkeypatch):
     assert not server.HANDOFFS
 
 
-@pytest.mark.xfail(strict=True, reason="minor m1: после 401 у токена WebView текст «система обращений недоступна, "
-                                       "напишите позже» вместо «сессия истекла, откройте чат заново»")
 def test_b_401_mid_dialog_text_says_session_expired(monkeypatch):
     t = jwt({"n": 5})
     server.TOKENS[t] = "9000000005"
@@ -318,7 +316,6 @@ def test_b_401_mid_dialog_text_says_session_expired(monkeypatch):
     assert "заново" in fin["text"] or "истекл" in fin["text"], fin["text"]
 
 
-@pytest.mark.xfail(strict=True, reason="minor m1: confirm при истёкшем токене WebView отвечает «Код не подошёл»")
 def test_b_confirm_with_expired_webview_token_is_not_bad_code(monkeypatch):
     t = jwt({"n": 11})
     server.TOKENS[t] = "9000000011"
@@ -440,8 +437,6 @@ def test_d_mispay_and_text_button_honest_when_handoff_fails(monkeypatch):
     assert not user_events(d, "handoff")
 
 
-@pytest.mark.xfail(strict=True, reason="minor m2 (было и в f98c41e): сбой router -> main.py пишет "
-                                       "«передаю вопрос оператору», /handoff не вызывается")
 def test_d_internal_crash_text_does_not_promise_operator(monkeypatch):
     from app.pipeline import router
     async def crash(*a, **k):
@@ -496,8 +491,6 @@ def test_e_readonly_via_api_pending_from_before(monkeypatch):
     assert 2102 in [s["id"] for s in server.STATE["9000000011"]["billing"]["services"]["service"]]
 
 
-@pytest.mark.xfail(strict=True, reason="nit n1: STAND_READONLY проверяется по имени метода, а не по пути: "
-                                       "_request('POST','/services/confirm') без name не блокируется")
 def test_e_readonly_guard_by_path(monkeypatch):
     monkeypatch.setenv("STAND_READONLY", "1")
     async def go():
@@ -534,8 +527,6 @@ def test_f_check_without_query_id_refused(body):
         asyncio.run(go())
 
 
-@pytest.mark.xfail(strict=True, reason="minor m3 (гипотеза о влиянии): ключ 'id' принимается как query_id, "
-                                       "даже если это id абонента/услуги, а query_id пуст")
 @pytest.mark.parametrize("body", [{"query_id": None, "id": 9000000011}, {"query_id": "", "id": 2101},
                                   {"id": 2101, "service_id": 2101}])
 def test_f_id_fallback_does_not_take_foreign_field(body):
@@ -549,8 +540,6 @@ def test_f_id_fallback_does_not_take_foreign_field(body):
         asyncio.run(go())
 
 
-@pytest.mark.xfail(strict=True, reason="minor m3 (гипотеза): признак «недоступно» в ответе check игнорируется, "
-                                       "абоненту сообщают, что SMS отправлено")
 def test_f_check_available_false_is_refused():
     async def go():
         c = mk(11, Rewrite("/services/check", lambda st, b: (st, {"available": False, "id": "q-zz", "message": "нельзя"})))
@@ -565,7 +554,7 @@ def test_f_check_available_false_is_refused():
 def test_f_wrong_qid_is_not_confirmed_by_mock(monkeypatch):
     """Если терпимый разбор взял не тот id, стенд (мок) отказывает: услуга не меняется, «Готово» не пишется."""
     monkeypatch.setattr(sess, "stand_factory", lambda m, on, access_token=None: StandClient(
-        m, base_url=BASE, transport=Rewrite("/services/check", lambda st, b: (st, {"id": 2102})), on_event=on))
+        m, base_url=BASE, transport=Rewrite("/services/check", lambda st, b: (st, {"id": "q-zzz"})), on_event=on))
     c = web(monkeypatch, "t11=9000000011")
     c.cookies.set("motiv_token", "t11")
     d = c.post("/api/session", json={}).json()["dialog_id"]
@@ -576,8 +565,6 @@ def test_f_wrong_qid_is_not_confirmed_by_mock(monkeypatch):
     assert 2102 in [s["id"] for s in server.STATE["9000000011"]["billing"]["services"]["service"]]
 
 
-@pytest.mark.xfail(strict=True, reason="minor m4 (гипотеза): ответ confirm не сверяется с запрошенным действием; "
-                                       "стенд подтвердил другую услугу — абоненту пишем «Готово» про запрошенную")
 def test_f_confirm_response_mismatch_not_reported_as_done(monkeypatch):
     monkeypatch.setattr(sess, "stand_factory", lambda m, on, access_token=None: StandClient(
         m, base_url=BASE, transport=Rewrite("/services/confirm", lambda st, b: (st, {**b, "service_id": 113})), on_event=on))
@@ -600,8 +587,6 @@ def test_f_action_requires_offer_and_own_session(monkeypatch):
     assert not log("/services/check")
 
 
-@pytest.mark.xfail(strict=True, reason="minor m5: ссылка оплаты не проверяется на схему/хост: "
-                                       "'javascript:'/'//host' из ответа стенда уходит в href")
 @pytest.mark.parametrize("url", ["javascript:alert(1)", "//evil.example/pay/1", "data:text/html,x"])
 def test_f_payment_link_only_http_on_stand_host(monkeypatch, url):
     monkeypatch.setenv("STAND_URL", "https://stand.example")
@@ -619,8 +604,6 @@ def test_f_payment_link_only_http_on_stand_host(monkeypatch, url):
     assert "evil" not in u
 
 
-@pytest.mark.xfail(strict=True, reason="minor m6: при STAND_READONLY=1 у 12/13 вместо «номер отключён»/«корпоративный» "
-                                       "текст режима проверки («обратитесь в офис продаж» и корпоративному)")
 @pytest.mark.parametrize("n,phrase", [(12, "номер отключён"), (13, "корпоративн")])
 def test_e_readonly_keeps_denied_reason_for_12_13(monkeypatch, n, phrase):
     c = web(monkeypatch, f"t{n}=90000000{n}", STAND_READONLY="1")

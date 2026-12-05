@@ -42,14 +42,20 @@ def is_operator_request(text: str, repeated: bool = False) -> bool:
     return bool(_OPERATOR_REQ.search(t) or (repeated and _OPERATOR_REPEAT.match(t)))
 
 
-_REQ_FILLER = {"пожалуйста", "срочно", "сейчас", "быстро", "скорее", "можно", "очень", "пожалуйст"}
+# Словарь тем (основы слов): темой считается только слово оттуда; «надоело», «нормального», «наконец» темой не являются
+_TOPIC = re.compile(
+    r"интернет|\bсет[иь]\w*|скорост|баланс|тариф|списа|деньг|средств|рубл|\bруб\b|платеж|платёж|пополн|оплат|абонплат|"
+    r"сч[её]т|связ[ьи]|звон|\bсмс\b|\bsms\b|сообщен|роуминг|модем|\bapn\b|раздач|услуг|подписк|подключ|отключ|"
+    r"пакет|гигабайт|\bгб\b|трафик|\bсим\b|симк|сим-карт|номер|блокир|разблокир|возврат|верните|компенсац|"
+    r"антиспам|безлимит|тормоз|не\s+работает|пропал|\bвайфай\b|\bwi-?fi\b|детализац|переадресац", re.I)
 
 
 def has_topic_beyond_request(text: str) -> bool:
-    """В слабой просьбе об операторе есть что-то кроме самой просьбы (тема, вопрос)."""
+    """В слабой просьбе об операторе есть тема: слово из словаря тем или тема вне списка (_OFFLIST).
+    Любое другое слово («надоело», «наконец») темой не считается."""
     t = (text or "").lower().replace("ё", "е")
     rest = re.sub(_OPERATOR_WEAK.pattern, " ", t, flags=re.I)
-    return any(len(w) >= 4 and w not in _REQ_FILLER for w in re.findall(r"[а-яa-z]+", rest))
+    return bool(_TOPIC.search(rest) or _OFFLIST.search(rest))
 
 
 def is_weak_operator_request(text: str) -> bool:

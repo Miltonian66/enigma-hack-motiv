@@ -11,7 +11,7 @@ from app.scenarios import handoff
 from app.scenarios.common import Reply, act_button, card, kb_price, money, register, row, service_info
 from app.session import ACTION_TTL, Pending, stand_mode
 from app.stand import whitelist
-from app.stand.client import CheckParseError, StandReadOnly
+from app.stand.client import CheckParseError, ConfirmMismatch, ServiceUnavailable, SessionExpired, StandReadOnly
 
 _ALL = re.compile(r"\b(все|всё|всех|вообще|любые|каждую)\b", re.I)
 _OFF = re.compile(r"отключ|убер|отпис|выключ|удал|отмен", re.I)
@@ -100,8 +100,17 @@ async def request(s, service_code: str, op: str) -> tuple:
         h = await handoff.send(s, f"check не вернул query_id: {e}; действие {op} {code} не оформлено",
                                f"{op} {whitelist.SERVICES.get(int(code), code)}")
         s.emit("action", {"state": "refused", "reason": "CheckParseError",
-                          "text": "Не получилось отправить код подтверждения. " + h.text}, "user+debug")
+                          "text": "Не получилось оформить действие: ответ системы не удалось разобрать, подтвердить его здесь нельзя. " + h.text},
+               "user+debug")
         return {"error": "stand"}, 502
+    except ServiceUnavailable:
+        s.emit("action", {"state": "refused", "reason": "unavailable",
+                          "text": "Сейчас это действие для вашего номера недоступно. Код не отправлялся, ничего не изменено."},
+               "user+debug")
+        return {"error": "unavailable"}, 409
+    except SessionExpired:
+        s.emit("action", {"state": "refused", "reason": "session_expired", "text": handoff.TEXT_EXPIRED}, "user+debug")
+        return {"error": "session_expired"}, 401
     except StandReadOnly as e:
         s.emit("action", {"state": "refused", "reason": "StandReadOnly",
                           "text": "Сейчас сервис работает в режиме проверки: подключать, отключать услуги и создавать ссылки на оплату нельзя. "
@@ -140,6 +149,19 @@ async def confirm(s, action_id: str, sms_code: str) -> tuple:
     except StandReadOnly:
         s.emit("action", {"state": "refused", "reason": "StandReadOnly"})
         return {"ok": False, "error": "readonly", "text": "Сервис работает в режиме проверки: подтвердить действие нельзя, ничего не изменено."}, 503
+    except SessionExpired:
+        s.emit("action", {"state": "refused", "reason": "session_expired"})
+        return {"ok": False, "error": "session_expired", "text": handoff.TEXT_EXPIRED}, 401
+    except ConfirmMismatch as e:
+        # стенд подтвердил не то, что просили: «Готово» не пишем, передаём оператору
+        s.pending.pop(action_id, None)
+        s.stand.reset_cache()
+        name = whitelist.SERVICES.get(int(p.code), p.code)
+        h = await handoff.send(s, f"confirm ответил не про запрошенное действие: {e}; запрашивали {p.op} {p.code}",
+                               f"{p.op} {name}")
+        text = "Ответ системы не совпал с запрошенным действием, результат неизвестен. " + h.text
+        s.emit("action", {"state": "refused", "reason": "ConfirmMismatch", "text": text}, "user+debug")
+        return {"ok": False, "error": "mismatch", "text": text}, 502
     except Exception:
         s.emit("action", {"state": "refused", "reason": "bad_sms_code"})
         return {"ok": False, "error": "bad_sms_code", "text": "Код не подошёл. Проверьте SMS."}, 400

@@ -14,6 +14,8 @@ from app import session as sess
 from app.bus import bus, visible
 from app.pipeline import router
 from app.scenarios import action
+from app.pipeline import llm
+from app.stand import client as stand_client
 from app.stand.client import looks_like_jwt
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -63,7 +65,19 @@ async def index(request: Request, token: str | None = None, team: str | None = N
 
 @app.get("/api/health")
 async def health():
-    return {"ok": True}
+    """Режим работы без секретов: стенд mock/real, режим только чтения, провайдер LLM (и включена ли она)."""
+    return {"ok": True, "mode": sess.stand_mode(), "readonly": stand_client.readonly(),
+            "provider": llm.provider(), "llm_enabled": llm.enabled()}
+
+
+@app.get("/api/history")
+async def history(request: Request, limit: int = sess.HISTORY_LIMIT):
+    """Последние реплики диалога этого браузера (cookie sid) для текущего абонента; чужие и без сессии — не отдаём."""
+    s = sess.store.latest_for(request.cookies.get("sid"))
+    if not s:
+        return JSONResponse({"error": "no_session"}, 401)
+    limit = max(1, min(int(limit), sess.HISTORY_LIMIT))
+    return {"messages": sess.transcripts.get(s.sid, s.msisdn, limit)}
 
 
 @app.post("/api/session")
@@ -95,10 +109,11 @@ async def api_session(request: Request):
         asyncio.create_task(old.close())
     if new_sid or not sid:
         sid = secrets.token_urlsafe(24)
+    sess.transcripts.forget_other(sid, msisdn[-10:])
     s = sess.Session(sid, token, msisdn, debug, stand=ext_client)
     sess.store.add(s)
     await s.start_prefetch()
-    r = JSONResponse({"dialog_id": s.dialog_id,
+    r = JSONResponse({"dialog_id": s.dialog_id, "pay": stand_client.pay_policy(),
                       **({"debug": True, "subscribers": sess.subscribers_list()} if debug else {})})
     r.set_cookie("sid", sid, **_ck(request))
     if new_sid or ext_client is not None:
@@ -156,8 +171,13 @@ async def chat(request: Request):
         try:
             res = await task
         except Exception as e:
-            res = {"intent_id": 0, "decision": "handoff", "text": "Что-то пошло не так, передаю вопрос оператору.",
-                   "cards": [], "numbers": [], "status_first_ms": None, "error": type(e).__name__}
+            # /handoff здесь не вызывался: оператору ничего не передано, так и пишем
+            s.emit("handoff", {"summary": f"сбой обработки сообщения: {type(e).__name__}", "ticket": None, "sent": False}, "debug")
+            res = {"intent_id": 0, "decision": "self", "cards": [], "numbers": [], "status_first_ms": None,
+                   "error": type(e).__name__,
+                   "text": "Что-то пошло не так, ответить не получилось. Вопрос оператору не отправлен. "
+                           "Повторите чуть позже или нажмите «Позвать оператора»."}
+            s.record("bot", res["text"])
         yield json.dumps(res, ensure_ascii=False, default=str) + "\n"
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
