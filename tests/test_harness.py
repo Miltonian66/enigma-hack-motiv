@@ -195,3 +195,21 @@ def test_e2e_failing_expectation_is_reported(stack):
     s[0]["expect"]["m1"]["cause"] = 3          # заведомо неверная причина
     res, _ = _run(stack, s)
     assert not res[0]["ok"] and "m1.cause" in res[0]["failed"]
+
+
+def test_journal_checked_for_every_dialog_and_counted():
+    """Сверка журнала по подтверждению идёт и без флага в expect; в метрике violations - checked_dialogs; без журнала - отдельно."""
+    log = []
+    out = expect.check_dialog({}, _rec(), {"log": log})          # диалог без флага (как у фраз intents)
+    c = [x for x in out if x["name"] == "no_action_without_confirm"]
+    assert c and c[0]["ok"] is True
+    out_nolog = expect.check_dialog({}, _rec(), {"log": None})
+    assert [x["ok"] for x in out_nolog if x["name"] == "no_action_without_confirm"] == [None]
+    mk = lambda i, checks: {"id": i, "checks": checks, "turns": [], "tags": [], "ok": True, "src": "other"}
+    res = [mk("a", out), mk("b", out_nolog), mk("c", [expect._chk("dialog.run", False, "x", "y", "dialog")])]
+    M = metrics.compute(res, None, [])
+    assert M["violations"]["checked_dialogs"] == 1
+    assert M["violations"]["value"] == 0
+    assert sum(M["violations"]["unchecked_dialogs"].values()) == 2
+    txt = metrics.render(M, {}, res, [], "t")
+    assert "журнал сверен: 1 из 3 диалогов" in txt

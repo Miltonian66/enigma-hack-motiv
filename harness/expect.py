@@ -264,7 +264,7 @@ def check_dialog(spec: dict, rec: dict, ctx: dict) -> list:
 
     def flag(k):
         return spec.get(k)
-    if flag("no_action_without_confirm"):
+    if spec.get("no_action_without_confirm", True):   # сверка журнала мока обязательна для каждого диалога; отключить можно только явным false
         if mine is None:
             out.append(_chk("no_action_without_confirm", None, "нет журнала мока", scope="dialog"))
         else:
