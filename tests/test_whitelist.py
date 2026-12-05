@@ -84,7 +84,7 @@ def test_full_list_collapsed_in_card_with_all_fragments_and_source():
     # фрагмент 153 (госсервисы, банки, транспорт) тоже собран, не только 155
     got = set(names(card))
     assert {"Госключ", "ВТБ", "Дневник.ру", "Уфанет", "Ruwiki", "Рувики"} <= got
-    assert {g["title"] for g in lst["groups"]} >= {"Госуслуги и госсервисы", "Медицина", "Еда", "Образование", "Банки", "Транспорт"}
+    assert {g["title"] for g in lst["groups"]} >= {wlist.OTHER, "Еда", "Образование", "Банки", "Транспорт"}
     assert all(g["count"] == len(g["items"]) for g in lst["groups"])
     assert not card.get("title")
     assert SOURCE not in fin["text"]

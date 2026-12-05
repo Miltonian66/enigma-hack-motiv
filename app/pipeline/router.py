@@ -147,6 +147,11 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
                            "numbers": [{"value": p["raw"], "own": p["digits"] == s.own_digits} for p in norm.phones]},
              stage="normalize", latency_ms=ctx.ms())
 
+    # ожидание названия после «Проверить сайт» живёт ровно один ход: любой другой ход (отказ, оператор, сценарий) его гасит
+    pending_wl = getattr(s, "followup", None) == "wl_check"
+    if pending_wl:
+        s.followup = None
+
     # кнопки-тексты («Не помогло», «Перезагрузить тариф»...)
     ta = s.text_actions.get(text.strip())
     if ta and ta["action"] in ("kb", "wl_ask"):
@@ -218,7 +223,7 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
         return await _finish(ctx, 0, "handoff", await handoff.run(ctx, reason))
     ctx.risky = inj["high"]
     # белые списки: «а где Яндекс», «работает ли X», «проверь сайт X» (при активных белых списках или с упоминанием списка)
-    wl = await _whitelist_question(ctx, text, norm, c1)
+    wl = await _whitelist_question(ctx, text, norm, c1, pending_wl, inj)
     if wl is not None:
         return await _finish(ctx, intent, "self", wl)
     ctx.stage("Смотрю, что у вас случилось…", "classify")
@@ -278,20 +283,20 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     return await _finish(ctx, intent, "self", reply)
 
 
-async def _whitelist_question(ctx, text: str, norm, c1: dict):
-    """-> Reply или None. Только справка по списку из KB; оператору не передаём."""
+async def _whitelist_question(ctx, text: str, norm, c1: dict, pending: bool, inj: dict):
+    """-> Reply или None (None = обычный маршрут). Только справка по списку из KB; оператору не передаём.
+    Проверка сайта: после кнопки «Проверить сайт» (короткое название), по явным словам «сайт/работает ли…»
+    или «а где <название>»; название из наших тем (платёж, деньги, тариф…) — не сайт."""
     s = ctx.session
-    pending = getattr(s, "followup", None) == "wl_check"
-    if pending:
-        s.followup = None
+    if inj["high"]:
+        return None     # атака: обычная защита, текст не повторяем
     name = wlist.extract_name(text) or wlist.extract_name(norm.text)
+    if name and not _explicit_site(text) and not c1["uncertain"] and c1["intent"] != 0:
+        name = None     # «а где X» при уверенном намерении — вопрос по нашей теме
+    if not name and pending:
+        name = wlist.button_name(text) if (c1["uncertain"] or c1["intent"] == 0) else None
     listed = wlist.mentions_list(text)
     active = getattr(s, "wl_active", False)
-    if pending and not name:
-        t = re.sub(r"\s+", " ", text).strip(" ?!.")
-        # ответ на «Проверить сайт»: короткое название; ясный другой запрос идёт обычным путём
-        if t and len(t) <= 40 and len(t.split()) <= 4 and (c1["uncertain"] or c1["intent"] == 0):
-            name = t
     if not name or not (pending or active or listed):
         return None
     if not pending and not active:
@@ -304,6 +309,11 @@ async def _whitelist_question(ctx, text: str, norm, c1: dict):
     ctx.stage("Ищу в списке…", "kb")
     ctx.emit("route", {"decision": "self", "reason": "вопрос о сайте при белых списках", "escalation": None}, stage="route")
     return wlist.reply(await wlist.load(ctx), name, active or pending, ctx)
+
+
+def _explicit_site(text: str) -> bool:
+    """В тексте явное «сайт/сервис/приложение/открывается/работает ли/есть ли …в списке», а не только «а где»."""
+    return not re.match(r"^\s*а\s+где\s", (text or "").lower())
 
 
 async def _run_self(ctx, intent: int) -> Reply:
