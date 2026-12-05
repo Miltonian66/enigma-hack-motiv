@@ -1,10 +1,12 @@
 (function () {
   var DEMO = /[?&]demo=1/.test(location.search);
-  var VISIBLE = 3;
+  var VISIBLE = 4;
+  var WAIT_MS = 45000;   // дольше ждать ответ не заставляем: покажем понятное сообщение
   var $ = function (id) { return document.getElementById(id); };
   var chat = $('chat'), chips = $('chips'), dbgEl = $('dbg'), leftEl = $('left');
   var units = [], expanded = false, fade = null, turn = null;
   var dialogId = null, es = null, seen = {}, subscriber = null, gotMsg = false, demoTimers = [];
+  var busy = false, lastText = '', watchdog = null, handoffOn = false, connOk = true;
   var DBG = DEMO;   // панель отладки: только если сервер сказал debug=true в ответе /api/session (или демо-режим)
   var SUBS = [];   // список абонентов приходит с сервера (конфиг), только в debug
   var DEFAULT_CHIPS = [{ label: 'Другой вопрос', text: 'У меня другой вопрос' }, { label: 'Позвать оператора', text: 'Позовите оператора' }];
@@ -19,7 +21,7 @@
   if (chat.parentNode && chat.parentNode.insertBefore) chat.parentNode.insertBefore(costEl, chat);
   function rub(v) {
     if (v == null) return '—';
-    if (v > 0 && v < 0.0001) return '<0,0001 ₽';
+    if (v > 0 && v < 0.0001) return 'меньше 0,0001 ₽';
     return (v >= 0.1 || v === 0 ? v.toFixed(2) : v >= 0.001 ? v.toFixed(3) : v.toFixed(4)).replace('.', ',') + ' ₽';
   }
   function onCost(ev) {
@@ -28,13 +30,35 @@
     costEl.title = 'последний ответ: ' + rub(p.last_turn_rub) + (p.llm_calls ? ' · вызовов LLM: ' + p.llm_calls + (p.model ? ' (' + p.model + ')' : '') : '');
   }
 
+  function plural(n) { var a = n % 10, b = n % 100; return a === 1 && b !== 11 ? 'сообщение' : (a >= 2 && a <= 4 && (b < 12 || b > 14)) ? 'сообщения' : 'сообщений'; }
+
+  // ---- ожидание: кнопки неактивны, пока идёт ответ; через WAIT_MS — понятное сообщение вместо тишины
+  function setBusy(b) {
+    busy = b;
+    var f = $('form'), sb = f.querySelector ? f.querySelector('button') : null;
+    if (sb) sb.disabled = b;
+    chips.setAttribute('aria-busy', b ? 'true' : 'false');
+    for (var i = 0; i < chips.children.length; i++) chips.children[i].disabled = b;
+    if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+    if (b) watchdog = setTimeout(function () { if (busy) fail('Ответ идёт дольше обычного. Подождите немного или нажмите «Позвать оператора».'); }, WAIT_MS);
+  }
+  function clearTyping(t) { if (t && t.typing) { t.typing.remove(); t.typing = null; } }
+  function fail(msg) {
+    var t = botTurn(); clearTyping(t); finishSteps(t);
+    t.body.appendChild(el('div', 'text warn-msg', msg));
+    var list = DEFAULT_CHIPS.slice();
+    if (lastText) list.unshift({ label: 'Повторить вопрос', text: lastText, primary: true });
+    setBusy(false); setChips(list); layout();
+  }
+
   // ---- лента: видно последние VISIBLE блоков, старые свёрнуты
   function layout() {
     var hidden = Math.max(0, units.length - VISIBLE);
     units.forEach(function (u, i) { u.classList.toggle('old', !expanded && i < hidden); });
     if (fade) { fade.remove(); fade = null; }
     if (hidden > 0) {
-      fade = el('button', 'fade', expanded ? '· · · свернуть · · ·' : '· · · ещё ' + hidden + ' выше · · ·');
+      fade = el('button', 'fade', expanded ? 'Свернуть' : 'Ещё ' + hidden + ' ' + plural(hidden) + ' выше');
+      fade.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       fade.type = 'button';
       fade.onclick = function () { expanded = !expanded; layout(); };
       chat.insertBefore(fade, chat.firstChild);
@@ -48,7 +72,9 @@
     addUnit(d);
     turn = null; gotMsg = false;
     window.Dbg.reset(); renderDbg();
-    $('handoff').hidden = true;
+    var t = botTurn(); t.typing = el('div', 'typing'); t.typing.setAttribute('aria-hidden', 'true');
+    for (var k = 0; k < 3; k++) t.typing.appendChild(el('i'));
+    t.body.appendChild(t.typing); layout();
   }
   function botTurn() {
     if (turn) return turn;
@@ -66,6 +92,7 @@
   function onStage(ev) {
     var p = ev.payload || {}, t = botTurn(), text = p.text || p.status;
     if (!text) return;
+    clearTyping(t);
     if (!t.steps) { t.steps = el('div', 'steps'); t.body.insertBefore(t.steps, t.body.firstChild); }
     doneStep(t);
     var row = el('div'); var lbl = el('span', null, text); var mark = el('span', 'w', '…');
@@ -78,19 +105,20 @@
     if (t.last) { doneStep(t); }
   }
   function onMessage(ev) {
-    var p = ev.payload || {}, t = botTurn(); finishSteps(t);
-    gotMsg = true;
+    var p = ev.payload || {}, t = botTurn(); finishSteps(t); clearTyping(t);
+    gotMsg = true; setBusy(false);
     if (p.text) { t.body.appendChild(el('div', 'text', p.text)); }
     (p.cards || []).forEach(function (c) { renderCard(t, c); });
     setChips(p.chips);
     layout();
   }
   function renderCard(t, c) {
+    if (!c || !(c.title || c.why || (c.rows && c.rows.length) || (c.buttons && c.buttons.length) || c.tip || c.note)) return;   // пустую карточку не рисуем
     var card = el('div', 'card');
     if (c.title || c.why) card.appendChild(el('div', 'why', c.title || c.why));
     (c.rows || []).forEach(function (r) {
       var row = el('div', 'row' + (r.big ? ' big' : ''));
-      row.appendChild(el('span', null, r.label)); row.appendChild(el('b', null, r.value));
+      row.appendChild(el('span', null, r.label == null ? '' : String(r.label))); row.appendChild(el('b', null, r.value == null ? '' : String(r.value)));
       card.appendChild(row);
     });
     (c.buttons || []).forEach(function (b) {
@@ -106,19 +134,27 @@
     t.body.appendChild(card);
   }
   function onCard(ev) {
-    var t = botTurn(); finishSteps(t); gotMsg = true; renderCard(t, ev.payload || {}); layout();
+    var t = botTurn(); finishSteps(t); clearTyping(t); gotMsg = true; setBusy(false); renderCard(t, ev.payload || {}); layout();
   }
   function onHandoff(ev) {
     var p = ev.payload || {};
+    clearTyping(botTurn());
     $('handoff').textContent = p.text || 'Оператор подключён и видит ваш вопрос';
-    $('handoff').hidden = false;
+    $('handoff').hidden = false; handoffOn = true;
+    setStatus();
+  }
+  var stEl = document.querySelector ? document.querySelector('.st') : null;
+  function setStatus() {
+    if (!stEl) return;
+    stEl.textContent = !connOk ? 'нет связи, переподключаюсь…' : handoffOn ? 'оператор подключён' : 'онлайн';
+    stEl.className = 'st' + (!connOk ? ' off' : handoffOn ? ' op' : '');
   }
   function setChips(list) {
     chips.textContent = '';
     (list || DEFAULT_CHIPS).forEach(function (c, i) {
       var label = typeof c === 'string' ? c : c.label;
-      var b = el('button', 'chip' + (c.primary ? ' p' : ''), label); b.type = 'button';
-      b.onclick = function () { send(typeof c === 'string' ? c : (c.text || c.label)); };
+      var b = el('button', 'chip' + (c.primary ? ' p' : ''), label); b.type = 'button'; b.disabled = busy;
+      b.onclick = function () { if (!busy) send(typeof c === 'string' ? c : (c.text || c.label)); };
       chips.appendChild(b);
     });
   }
@@ -126,50 +162,57 @@
   // ---- действие: запрос -> код из SMS -> подтверждение
   function requestAction(t, card, btn, act) {
     btn.disabled = true;
+    var label = btn.textContent; btn.textContent = 'Отправляем…';
+    var fail2 = function () { btn.disabled = false; btn.textContent = label; cardErr(card, 'Не удалось отправить запрос. Попробуйте ещё раз.'); };
     var done = function (res) {
       if (res && res.url) {   // пополнение: ссылка на оплату вместо SMS
         var a = el('a', 'pay', 'Перейти к оплате'); a.href = res.url; a.target = '_blank'; a.rel = 'noopener';
         card.appendChild(a); layout(); return;
       }
-      if (!res || !res.action_id) { btn.disabled = false; cardErr(card, 'Не удалось отправить запрос'); return; }
-      showSms(card, res.action_id);
+      if (!res || !res.action_id) { fail2(); return; }
+      btn.textContent = label; showSms(card, res.action_id);
     };
     if (DEMO) { done({ action_id: 'demo-1' }); return; }
     api('/api/action/request', { service_code: act.service_code, op: act.op })
       .then(function (r) { return r.json(); }).then(done)
-      .catch(function () { btn.disabled = false; cardErr(card, 'Не удалось отправить запрос'); });
+      .catch(fail2);
   }
   function cardErr(card, msg) {
     var old = card.querySelector('.err'); if (old) old.remove();
-    card.appendChild(el('div', 'err', msg));
+    var e = el('div', 'err', msg); e.setAttribute('role', 'alert'); card.appendChild(e); layout();
   }
   function showSms(card, actionId) {
     var box = el('div', 'sms');
-    var inp = el('input'); inp.inputMode = 'numeric'; inp.maxLength = 6; inp.placeholder = 'Код из SMS'; inp.setAttribute('aria-label', 'Код из SMS');
+    var inp = el('input'); inp.inputMode = 'numeric'; inp.maxLength = 6; inp.placeholder = 'Код из SMS'; inp.autocomplete = 'one-time-code'; inp.setAttribute('aria-label', 'Код из SMS');
     var ok = el('button', null, 'Подтвердить'); ok.type = 'button';
     box.appendChild(inp); box.appendChild(ok);
     card.appendChild(el('div', 'tip', 'Мы отправили SMS с кодом. Введите 4–6 цифр.'));
-    card.appendChild(box); inp.focus(); layout();
+    card.appendChild(box); inp.focus({ preventScroll: true }); layout();
+    inp.oninput = function () { inp.value = inp.value.replace(/\D/g, ''); };
+    inp.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); ok.onclick(); } };
     ok.onclick = function () {
+      if (ok.disabled) return;
       var code = inp.value.trim();
-      if (!/^\d{4,6}$/.test(code)) { cardErr(card, 'Код: от 4 до 6 цифр'); return; }
-      ok.disabled = true;
+      if (!/^\d{4,6}$/.test(code)) { cardErr(card, 'Код: от 4 до 6 цифр'); inp.focus({ preventScroll: true }); return; }
+      ok.disabled = true; inp.disabled = true;
+      var again = function (msg) { ok.disabled = false; inp.disabled = false; cardErr(card, msg); inp.focus({ preventScroll: true }); };
       if (DEMO) { box.remove(); card.appendChild(el('div', 'tip', 'Готово: действие подтверждено.')); return; }
       api('/api/action/confirm', { action_id: actionId, sms_code: code })
         .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
         .then(function (x) {
           if (x.ok && x.j.ok !== false) { box.remove(); card.appendChild(el('div', 'tip', x.j.text || 'Готово: действие подтверждено.')); }
-          else { ok.disabled = false; cardErr(card, (x.j && (x.j.text || x.j.error)) || 'Код не подошёл'); }
+          else { again((x.j && (x.j.text || x.j.error)) || 'Код не подошёл. Проверьте SMS и попробуйте ещё раз.'); }
         })
-        .catch(function () { ok.disabled = false; cardErr(card, 'Не удалось подтвердить'); });
+        .catch(function () { again('Не удалось подтвердить. Попробуйте ещё раз.'); });
     };
   }
 
   // ---- события
-  function renderDbg() { if (!dbgEl.hidden) window.Dbg.render(dbgEl); }
+  function renderDbg() { if (dbgEl.hidden) return; var top = dbgEl.scrollTop; window.Dbg.render(dbgEl); dbgEl.scrollTop = top; }
   function showDebug() {
     if (!DBG) return;
     dbgEl.hidden = false; leftEl.hidden = false; buildSubs();
+    if (document.body && document.body.classList) document.body.classList.add('dbgon');
   }
   function buildSubs() {
     var box = $('subs'); box.textContent = '';
@@ -177,6 +220,7 @@
     SUBS.forEach(function (sb) {
       var b = el('button', 'sub' + (subscriber === sb.n ? ' on' : '')); b.type = 'button';
       b.appendChild(el('b', null, String(sb.n))); b.appendChild(el('span', null, sb.label));
+      b.setAttribute('aria-label', 'Абонент ' + sb.n + ': ' + sb.label); b.setAttribute('aria-pressed', subscriber === sb.n ? 'true' : 'false');
       b.onclick = function () { subscriber = sb.n; buildSubs(); newSession(sb.n); };
       box.appendChild(b);
     });
@@ -193,7 +237,7 @@
     else if (ev.type === 'card') onCard(ev);
     else if (ev.type === 'cost') onCost(ev);
     else if (ev.type === 'handoff') onHandoff(ev);
-    else if (ev.type === 'action') { var p = ev.payload || {}; if (p.text) { var t = botTurn(); t.body.appendChild(el('div', 'text', p.text)); layout(); } }
+    else if (ev.type === 'action') { var p = ev.payload || {}; if (p.text) { var t = botTurn(); clearTyping(t); t.body.appendChild(el('div', 'text', p.text)); layout(); } }
     renderDbg();
   }
 
@@ -201,6 +245,8 @@
   function openEvents() {
     if (es) es.close();
     es = new EventSource('/events/' + encodeURIComponent(dialogId));
+    es.onopen = function () { connOk = true; setStatus(); };
+    es.onerror = function () { connOk = false; setStatus(); };
     es.onmessage = function (m) { try { handle(JSON.parse(m.data)); } catch (e) { console.warn('bad event', e); } };
   }
   function newSession(sub) {
@@ -210,21 +256,24 @@
       dialogId = j.dialog_id; seen = {};
       DBG = DEMO || j.debug === true;
       SUBS = DBG && Array.isArray(j.subscribers) ? j.subscribers : [];
-      if (!DBG) { dbgEl.hidden = true; leftEl.hidden = true; }
+      if (!DBG) { dbgEl.hidden = true; leftEl.hidden = true; if (document.body && document.body.classList) document.body.classList.remove('dbgon'); }
       if (DBG) showDebug();
       resetChat(); openEvents();
-    }).catch(function () { addUnit(el('div', 'text', 'Не удалось начать диалог. Обновите страницу.')); });
+    }).catch(function () { addUnit(el('div', 'text warn-msg', 'Не удалось начать диалог. Проверьте соединение и обновите страницу.')); });
   }
   function resetChat() {
-    chat.textContent = ''; units = []; fade = null; turn = null; expanded = false;
+    chat.textContent = ''; units = []; fade = null; turn = null; expanded = false; handoffOn = false; lastText = ''; setBusy(false); setStatus();
     window.Dbg.reset(); renderDbg(); $('handoff').hidden = true; setChips(DEFAULT_CHIPS);
     costEl.textContent = 'стоимость диалога: 0,00 ₽'; costEl.title = '';
   }
   function send(text) {
     text = (text || '').trim(); if (!text) return;
     if (DEMO) { playDemo(text); return; }
+    if (busy) return;
+    lastText = text; setBusy(true); gotMsg = false;
     addUser(text);
     api('/api/chat', { text: text }).then(function (r) {
+      if (!r.ok) { var e = new Error('http ' + r.status); e.status = r.status; throw e; }
       var reader = r.body.getReader(), dec = new TextDecoder(), buf = '', last = null;
       function line(s) {
         if (!s.trim()) return;
@@ -243,11 +292,13 @@
     }).then(function (fin) {
       // запасной путь: если SSE не донёс итог, рисуем из последней строки ndjson
       setTimeout(function () {
-        if (gotMsg || !fin) return;
+        if (gotMsg) return;
+        if (!fin) { if (busy) fail('Ответ не получен. Попробуйте ещё раз или позовите оператора.'); return; }
         onMessage({ payload: { text: fin.text, cards: fin.cards } });
       }, 1500);
-    }).catch(function () {
-      var t = botTurn(); t.body.appendChild(el('div', 'text', 'Что-то пошло не так. Попробуйте ещё раз.')); layout();
+    }).catch(function (e) {
+      fail(e && e.status === 429 ? 'Слишком много сообщений подряд. Подождите минуту и повторите.'
+        : 'Не удалось связаться с сервисом. Проверьте интернет и повторите вопрос.');
     });
   }
 
@@ -267,7 +318,7 @@
     else fetch('demo_events.json').then(function (r) { return r.json(); }).then(function (d) { demoData = d; run(d); });
   }
 
-  $('form').onsubmit = function (e) { e.preventDefault(); var i = $('text'); var v = i.value; i.value = ''; send(v); };
+  $('form').onsubmit = function (e) { e.preventDefault(); var i = $('text'); var v = i.value; if (busy || !v.trim()) { i.focus({ preventScroll: true }); return; } i.value = ''; send(v); i.focus({ preventScroll: true }); };
   setChips(DEFAULT_CHIPS);
   newSession();
 })();

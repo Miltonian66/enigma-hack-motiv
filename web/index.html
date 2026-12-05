@@ -1,11 +1,12 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f37021">
 <title>Помощник Мотив</title>
 <link rel="stylesheet" href="styles.css">
 </head><body>
 <div class="page" id="page">
-  <aside class="left" id="left" hidden>
+  <aside class="left" id="left" hidden aria-label="Выбор тестового абонента">
     <h2>Тестовый абонент</h2>
     <p id="subs-note">Выбор открывает новую сессию и новый диалог.</p>
     <div id="subs"></div>
@@ -14,19 +15,19 @@
     <div class="phone">
       <div class="head">
         <img class="av" src="avatar.svg" alt="">
-        <div><h1>Помощник Мотив</h1><div class="st">онлайн</div></div>
-        <span class="ai">ИИ</span>
+        <div><h1>Помощник Мотив</h1><div class="st" role="status">онлайн</div></div>
+        <span class="ai" title="Ответы даёт ИИ-помощник" aria-label="ИИ-помощник">ИИ</span>
       </div>
-      <div class="chat" id="chat"></div>
-      <div class="handoff" id="handoff" hidden>Оператор подключён и видит ваш вопрос</div>
-      <div class="chips" id="chips"></div>
+      <div class="chat" id="chat" role="log" aria-live="polite" aria-label="Переписка с помощником" tabindex="0"></div>
+      <div class="handoff" id="handoff" role="status" hidden>Оператор подключён и видит ваш вопрос</div>
+      <div class="chips" id="chips" role="group" aria-label="Быстрые ответы"></div>
       <form class="inp" id="form" autocomplete="off">
-        <input id="text" placeholder="Напишите сообщение" aria-label="Сообщение">
-        <button type="submit">Отправить</button>
+        <input id="text" placeholder="Напишите сообщение" aria-label="Сообщение" enterkeyhint="send" autocapitalize="sentences">
+        <button type="submit" aria-label="Отправить сообщение">Отправить</button>
       </form>
     </div>
   </main>
-  <aside class="dbg" id="dbg" hidden></aside>
+  <aside class="dbg" id="dbg" hidden aria-label="Панель отладки для команды"></aside>
 </div>
 <script src="debug.js"></script>
 <script src="app.js"></script>

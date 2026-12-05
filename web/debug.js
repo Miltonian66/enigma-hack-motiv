@@ -1,6 +1,6 @@
 // Панель отладки: рисуется только из событий audience=debug, пришедших с сервера.
 (function () {
-  var evs = [], t0 = null;
+  var evs = [], t0 = null, closed = {};   // closed: свёрнутые вручную секции переживают перерисовку
 
   function tms(ev) {
     var t = ev.ts;
@@ -20,7 +20,23 @@
     if (text != null) e.textContent = text;
     return e;
   }
-  function sec_(title) { var s = el('div', 'sec'); s.appendChild(el('h3', null, title)); return s; }
+  function sec_(title) {
+    var s = el('details', 'sec'), sm = el('summary');
+    s.open = !closed[title];
+    s.ontoggle = function () { closed[title] = !s.open; };
+    sm.appendChild(el('h3', null, title)); s.appendChild(sm); return s;
+  }
+  function fmt(v) {
+    if (v == null) return '–';
+    if (typeof v !== 'object') return String(v);
+    if (Array.isArray(v)) return v.length ? v.map(fmt).join(', ') : '[]';
+    return Object.keys(v).map(function (k) { return k + '=' + (v[k] != null && typeof v[k] === 'object' ? JSON.stringify(v[k]) : v[k]); }).join(', ');
+  }
+  function kv(pairs) {
+    var g = el('div', 'kv');
+    pairs.forEach(function (x) { g.appendChild(el('span', null, x[0])); g.appendChild(el('span', null, x[1])); });
+    return g;
+  }
   function rubs(v) { return v == null ? 'цена: уточнить' : (v >= 0.1 || v === 0 ? v.toFixed(2) : v >= 0.001 ? v.toFixed(3) : v.toFixed(5)).replace('.', ',') + ' ₽'; }
   function pretty(v) { return typeof v === 'string' ? v : JSON.stringify(v, null, 2); }
   function by(type) { return evs.filter(function (e) { return e.type === type; }); }
@@ -31,7 +47,7 @@
   function render(root) {
     root.textContent = '';
     root.appendChild(el('div', 'warn', 'ОТЛАДКА ДЛЯ КОМАНДЫ. Абонент этого не видит.'));
-    if (!evs.length) { root.appendChild(el('div', null, 'Ждём событий…')); return; }
+    if (!evs.length) { root.appendChild(el('div', 'dbg-empty', 'Ждём событий…')); return; }
     var s, p;
 
     // код из SMS (только мок): сервер шлёт событие sms_hint в debug
@@ -46,8 +62,9 @@
     evs.forEach(function (e) { seen[e.type] = 1; });
     STAGES.forEach(function (st, i) { if (seen[st[0]] || (st[0] === 'message' && seen.card)) lastIdx = i; });
     STAGES.forEach(function (st, i) {
-      if (i) pipe.appendChild(document.createTextNode('›'));
-      pipe.appendChild(el('span', i < lastIdx ? 'd' : i === lastIdx ? 'a' : '', st[1]));
+      var g = el('b'); if (i) g.appendChild(document.createTextNode('›'));
+      g.appendChild(el('span', i < lastIdx ? 'd' : i === lastIdx ? 'a' : '', st[1]));
+      pipe.appendChild(g);
     });
     s.appendChild(pipe); root.appendChild(s);
 
@@ -55,9 +72,9 @@
     by('normalize').forEach(function (e) {
       p = e.payload || {};
       s = sec_('Нормализация');
-      s.appendChild(el('div', null, 'было: ' + (p.original != null ? p.original : p.raw || '')));
-      s.appendChild(el('div', null, 'стало: ' + (p.normalized != null ? p.normalized : '')));
-      if (p.numbers) s.appendChild(el('div', null, 'номера: ' + pretty(p.numbers)));
+      var pairs = [['было', String(p.original != null ? p.original : p.raw || '')], ['стало', String(p.normalized != null ? p.normalized : '')]];
+      if (p.numbers) pairs.push(['номера', Array.isArray(p.numbers) && !p.numbers.length ? 'нет' : fmt(p.numbers)]);
+      s.appendChild(kv(pairs));
       root.appendChild(s);
     });
 
@@ -108,7 +125,7 @@
       results.forEach(function (e) {
         p = e.payload || {};
         if (p.raw === undefined) return;
-        var d = el('details'); d.appendChild(el('summary', null, '▸ ' + (p.method || 'ответ') + ' (сырой JSON)'));
+        var d = el('details'); d.appendChild(el('summary', null, (p.method || 'ответ') + ' (сырой JSON)'));
         d.appendChild(el('pre', null, pretty(p.raw))); s.appendChild(d);
       });
       root.appendChild(s);
@@ -122,8 +139,8 @@
       (p.checks || []).forEach(function (c) {
         var li = el('li', c.hit ? 'hit' : c.skipped ? 'skip' : 'ok');
         li.appendChild(el('i', null, c.hit ? '● СРАБОТАЛА' : c.skipped ? '–' : '✓ нет'));
-        li.appendChild(document.createTextNode('№' + c.n + ' ' + c.name + ' '));
-        li.appendChild(el('em', null, c.note || ''));
+        var body = el('span'); body.appendChild(document.createTextNode('№' + c.n + ' ' + c.name + ' '));
+        body.appendChild(el('em', null, c.note || '')); li.appendChild(body);
         ul.appendChild(li);
       });
       s.appendChild(ul);
@@ -137,12 +154,12 @@
       s = sec_('LLM');
       reqs.forEach(function (e) {
         p = e.payload || {};
-        var d = el('details'); d.appendChild(el('summary', null, '▸ запрос' + (p.model ? ' ' + p.model : '') + (p.tokens != null ? ' (' + p.tokens + ' токенов)' : '')));
+        var d = el('details'); d.appendChild(el('summary', null, 'запрос' + (p.model ? ' ' + p.model : '') + (p.tokens != null ? ' (' + p.tokens + ' токенов)' : '')));
         d.appendChild(el('pre', null, pretty(p.prompt != null ? p.prompt : p))); s.appendChild(d);
       });
       resps.forEach(function (e) {
         p = e.payload || {};
-        var d = el('details'); d.appendChild(el('summary', null, '▸ ответ' + (p.tokens != null ? ' (' + p.tokens + ' токенов)' : '') + (e.latency_ms != null ? ' · ' + e.latency_ms + ' мс' : '')));
+        var d = el('details'); d.appendChild(el('summary', null, 'ответ' + (p.tokens != null ? ' (' + p.tokens + ' токенов)' : '') + (e.latency_ms != null ? ' · ' + e.latency_ms + ' мс' : '')));
         d.appendChild(el('pre', null, pretty(p.text != null ? p.text : p.raw != null ? p.raw : p))); s.appendChild(d);
       });
       root.appendChild(s);
@@ -187,16 +204,16 @@
       s = sec_({ security: 'Защита', action: 'Действия', handoff: 'Передача оператору' }[ty]);
       a.forEach(function (e) {
         var p = e.payload || {};
-        s.appendChild(el('div', null, rel(e) + ' мс · ' + (p.text || p.state || JSON.stringify(p))));
+        s.appendChild(kv([[sec(rel(e)), p.text || p.state || fmt(p)]]));
       });
       root.appendChild(s);
     });
 
     // таймлайн
-    s = sec_('Таймлайн'); s.className += ' tl';
-    evs.forEach(function (e) {
-      var p = e.payload || {}, d = el('div');
-      d.appendChild(el('b', null, rel(e) + ' мс'));
+    s = sec_('Таймлайн (новые сверху)'); s.className += ' tl';
+    evs.slice().reverse().forEach(function (e, i) {
+      var p = e.payload || {}, d = el('div', i === 0 ? 'nw' : null);
+      d.appendChild(el('b', null, sec(rel(e))));
       var lbl = e.type + (p.text ? ' «' + p.text + '»' : p.method ? ' ' + p.method : p.decision ? ' ' + p.decision : '');
       d.appendChild(document.createTextNode(lbl));
       s.appendChild(d);
@@ -213,7 +230,7 @@
      ['цена диалога', sp.cost != null ? rubs(sp.cost) : '–']].forEach(function (x) {
       var d = el('div', null, x[0]); d.appendChild(el('b', null, x[1])); box.appendChild(d);
     });
-    root.appendChild(box);
+    root.insertBefore(box, root.children[1] || null);
   }
 
   window.Dbg = {
