@@ -6,10 +6,9 @@
 import re
 from dataclasses import dataclass, field
 
-# 7/8 + 10 цифр с любыми разделителями, либо голые 10 цифр на 9.
-_PHONE = re.compile(
-    r"(?<![\d+])(?:\+?[78][\s\-]*)?\(?\d{3}\)?[\s\-]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}(?![\d])"
-)
+# Любая запись номера: 10-11 цифр с разделителями (пробел, точка, дефис, длинное тире, скобки). Проверка длины в find_phones.
+_SEP = r"[\s.\-\u2010-\u2015\u2212()]*"
+_PHONE = re.compile(r"(?<![\d+])\+?\s*\d(?:" + _SEP + r"\d){9,10}(?!\d)")
 _GREET = re.compile(
     r"\b(здравствуйте|здраствуйте|здравствуй|добрый\s+(?:день|вечер)|доброе\s+утро|"
     r"доброй\s+ночи|добрый\s+ночи|приветствую|привет|добрый\s+день|алло)\b[\s,!.]*",
@@ -42,9 +41,12 @@ def _digits(raw: str) -> str:
 def find_phones(text: str) -> list:
     out = []
     for m in _PHONE.finditer(text):
-        d = _digits(m.group())
+        raw = m.group().strip()
+        if len(re.sub(r"\D", "", raw)) not in (10, 11):
+            continue
+        d = _digits(raw)
         if len(d) == 11 and d[0] == "7" and d[1] == "9":
-            out.append({"raw": m.group().strip(), "digits": d})
+            out.append({"raw": raw, "digits": d})
     return out
 
 

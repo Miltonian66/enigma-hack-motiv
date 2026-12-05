@@ -1,5 +1,7 @@
 """Сц.2/4: детализация -> объяснение; платная услуга -> предложить отключить. Возврат решает decision -> оператору."""
 import asyncio
+import re
+from decimal import Decimal
 from datetime import date, timedelta
 
 from app.pipeline import llm
@@ -7,15 +9,25 @@ from app.scenarios.common import Reply, act_button, card, fmt_date, money, regis
 from app.stand import whitelist
 
 
+_TYPE_NAMES = {"fee": "Абонентская плата", "sms": "SMS", "call": "Звонок", "mms": "MMS", "data": "Интернет"}
+
+
 def _ops(det: dict) -> list:
+    """Операции для показа: без нулевых и без номера телефона вместо названия (берём категорию или тип)."""
+    cats = {c.get("id"): str(c.get("name") or "") for c in det.get("categories") or []}
     out = []
     for o in det.get("operations") or []:
-        name = o.get("name") or o.get("number") or {"fee": "Абонентская плата", "sms": "SMS", "call": "Звонок"}.get(o.get("type"), "операция")
         amount = o.get("sum", o.get("price"))
         d = to_date(o.get("date"))
-        if amount is None or d is None:
+        if amount is None or d is None or Decimal(str(amount)) == 0:
             continue
-        out.append({"name": str(name), "sum": amount, "date": d, "service_id": o.get("service_id")})
+        name = str(o.get("name") or "").strip()
+        if not name or re.fullmatch(r"[+\d\s().-]{6,}", name):
+            cat = cats.get(o.get("category_id"), "")
+            name = cat[:1].upper() + cat[1:] if cat else _TYPE_NAMES.get(o.get("type"), "")
+        if not name:
+            continue
+        out.append({"name": name, "sum": amount, "date": d, "service_id": o.get("service_id")})
     return sorted(out, key=lambda x: x["date"], reverse=True)
 
 

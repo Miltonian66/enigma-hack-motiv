@@ -67,3 +67,4 @@ pre{margin:0;padding:6px 8px 8px;white-space:pre-wrap;color:#a5d6ff;font:11px/1.
 .tl div{display:grid;grid-template-columns:62px 1fr;gap:6px;padding:1px 0}.tl b{color:var(--or2);font-weight:400;text-align:right}
 .sum{display:flex;gap:8px}.sum div{flex:1;background:#1b1f26;border-radius:6px;padding:7px 8px}.sum b{display:block;font-size:17px;color:#fff;margin-top:2px}
 @media (max-width:1100px){.dbg{width:360px}.left{width:180px}}
+.sms-hint{font:600 15px/1.4 ui-monospace,monospace;color:#7ee0a0;background:#10261a;border:1px solid #2d6a47;border-radius:6px;padding:6px 8px}

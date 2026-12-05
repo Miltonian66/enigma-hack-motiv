@@ -89,7 +89,8 @@ async def api_session(request: Request):
     s = sess.Session(sid, token, msisdn, debug)
     sess.store.add(s)
     await s.start_prefetch()
-    r = JSONResponse({"dialog_id": s.dialog_id, **({"debug": True} if debug else {})})
+    r = JSONResponse({"dialog_id": s.dialog_id,
+                      **({"debug": True, "subscribers": sess.subscribers_list()} if debug else {})})
     r.set_cookie("sid", sid, **_ck(request))
     if new_sid:
         r.set_cookie("motiv_token", token, **_ck(request))

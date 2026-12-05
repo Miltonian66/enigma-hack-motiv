@@ -5,7 +5,8 @@
   var chat = $('chat'), chips = $('chips'), dbgEl = $('dbg'), leftEl = $('left');
   var units = [], expanded = false, fade = null, turn = null;
   var dialogId = null, es = null, seen = {}, subscriber = null, gotMsg = false, demoTimers = [];
-  var SUBS = ['Белые списки', 'Охлаждение SIM', 'Абонплата не списана', 'Пакет исчерпан', 'Минусовой баланс', 'Нет услуги интернета', '«Доступный интернет»', 'Всё в норме'];
+  var DBG = DEMO;   // панель отладки: только если сервер сказал debug=true в ответе /api/session (или демо-режим)
+  var SUBS = [];   // список абонентов приходит с сервера (конфиг), только в debug
   var DEFAULT_CHIPS = [{ label: 'Другой вопрос', text: 'У меня другой вопрос' }, { label: 'Позвать оператора', text: 'Позовите оператора' }];
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -153,15 +154,16 @@
   // ---- события
   function renderDbg() { if (!dbgEl.hidden) window.Dbg.render(dbgEl); }
   function showDebug() {
-    if (!dbgEl.hidden) return;
+    if (!DBG) return;
     dbgEl.hidden = false; leftEl.hidden = false; buildSubs();
   }
   function buildSubs() {
     var box = $('subs'); box.textContent = '';
-    SUBS.forEach(function (name, i) {
-      var b = el('button', 'sub' + (subscriber === i + 1 ? ' on' : '')); b.type = 'button';
-      b.appendChild(el('b', null, String(i + 1))); b.appendChild(el('span', null, name));
-      b.onclick = function () { subscriber = i + 1; buildSubs(); newSession(i + 1); };
+    var note = $('subs-note'); if (note) note.textContent = 'Стенд: абонентов ' + SUBS.length + '. Выбор открывает новую сессию и новый диалог.';
+    SUBS.forEach(function (sb) {
+      var b = el('button', 'sub' + (subscriber === sb.n ? ' on' : '')); b.type = 'button';
+      b.appendChild(el('b', null, String(sb.n))); b.appendChild(el('span', null, sb.label));
+      b.onclick = function () { subscriber = sb.n; buildSubs(); newSession(sb.n); };
       box.appendChild(b);
     });
   }
@@ -169,7 +171,7 @@
     if (ev.seq != null) { var k = ev.dialog_id + ':' + ev.seq; if (seen[k]) return; seen[k] = 1; }
     if (ev.type === 'user_message') { addUser((ev.payload || {}).text || ''); return; }
     if (ev.audience === 'debug' || ev.audience === 'user+debug' || ev.audience === 'both') {
-      showDebug(); window.Dbg.add(ev);
+      if (DBG) { showDebug(); window.Dbg.add(ev); }
     }
     if (ev.audience === 'debug') { renderDbg(); return; }
     if (ev.type === 'stage') onStage(ev);
@@ -191,7 +193,10 @@
     var body = sub ? { subscriber: sub } : {};
     api('/api/session', body).then(function (r) { return r.json(); }).then(function (j) {
       dialogId = j.dialog_id; seen = {};
-      if (j.debug === true) showDebug();
+      DBG = DEMO || j.debug === true;
+      SUBS = DBG && Array.isArray(j.subscribers) ? j.subscribers : [];
+      if (!DBG) { dbgEl.hidden = true; leftEl.hidden = true; }
+      if (DBG) showDebug();
       resetChat(); openEvents();
     }).catch(function () { addUnit(el('div', 'text', 'Не удалось начать диалог. Обновите страницу.')); });
   }

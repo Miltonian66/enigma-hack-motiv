@@ -10,8 +10,10 @@
     if (t > 1e9) return t * 1000; // секунды эпохи
     return t;                     // относительные мс
   }
-  function rel(ev) { return Math.round(tms(ev) - t0); }
-  function sec(ms) { return (ms / 1000).toFixed(2).replace('.', ',') + ' с'; }
+  // время от получения сообщения сервер кладёт в payload.t_ms; иначе разница меток времени
+  function rel(ev) { var p = ev.payload; return p && typeof p.t_ms === 'number' ? p.t_ms : Math.round(tms(ev) - t0); }
+  function sec(ms) { if (ms < 1000) return Math.round(ms) + ' мс'; return secs(ms); }
+  function secs(ms) { return (ms / 1000).toFixed(2).replace('.', ',') + ' с'; }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -30,6 +32,12 @@
     root.appendChild(el('div', 'warn', 'ОТЛАДКА ДЛЯ КОМАНДЫ. Абонент этого не видит.'));
     if (!evs.length) { root.appendChild(el('div', null, 'Ждём событий…')); return; }
     var s, p;
+
+    // код из SMS (только мок): сервер шлёт событие sms_hint в debug
+    var hint = by('sms_hint').slice(-1)[0];
+    if (hint) {
+      s = sec_('Код из SMS'); s.appendChild(el('div', 'sms-hint', (hint.payload || {}).text || '')); root.appendChild(s);
+    }
 
     // этапы
     s = sec_('Этап конвейера');

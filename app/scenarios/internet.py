@@ -2,7 +2,7 @@
 import asyncio
 
 from app.scenarios import diagnose as dg
-from app.scenarios.common import Reply, act_button, card, fmt_date, kb_price, kb_search, money, register, row, text_button, to_date
+from app.scenarios.common import Reply, act_button, card, fmt_date, kb_price, kb_search, money, register, row, service_info, text_button, to_date
 from app.stand import whitelist
 
 NAMES = {1: "Белые списки", 2: "Период охлаждения SIM", 3: "Абонплата не списана (0 ГБ, статус 3)",
@@ -81,17 +81,22 @@ async def _reply(ctx, b, t, d, price) -> Reply:
                          note=f"Расчёт: абонплата {money(t.fee)} − баланс {money(b.balance)} + 0,01 ₽.")])
     if c == 4:
         date_txt = fmt_date(to_date(t.next_charge_date))
-        btns = []
-        label = None
+        btns, rows, notes = [], [row("Следующее списание", date_txt, True)], []
         if price is not None:
             s.facts.add(price, "billing.available_services.1740.price_rub")
-            label = f"Пакет 3 ГБ за {money(price)}"
-            btns.append(act_button(ctx, label, whitelist.PKG_3GB, "activate"))
+            btns.append(act_button(ctx, f"Пакет 3 ГБ за {money(price)}", whitelist.PKG_3GB, "activate"))
+            r, cond = service_info(ctx, b, whitelist.PKG_3GB)
+            rows.append(row("Пакет 3 ГБ", r[0]["value"] if r else money(price)))
+            if cond:
+                notes.append("Пакет 3 ГБ: " + cond)
         rprice = b.price_of(whitelist.EARLY_RESET) or t.fee
         s.facts.add(rprice, "billing.available_services.1249.price_rub / абонплата")
         btns.append(act_button(ctx, f"Перезагрузить тариф за {money(rprice)}", whitelist.EARLY_RESET, "activate"))
+        r, cond = service_info(ctx, b, whitelist.EARLY_RESET)
+        rows.append(row("Перезагрузка тарифа", r[0]["value"] if r else money(rprice)))
+        notes.append("Перезагрузка тарифа: " + (cond or "дата списания абонплаты сдвигается."))
         return Reply(f"Пакет интернета закончился, скорость снижена до {date_txt}: в этот день спишется абонплата.",
-                     [card("Пакет исчерпан", [row("Следующее списание", date_txt, True)], btns)])
+                     [card("Пакет исчерпан", rows, btns, note=" ".join(notes))])
     if c == 5:
         amt = money(d.amount)
         btn = act_button(ctx, f"Пополнить на {amt}", "topup", "payment_link")
@@ -99,11 +104,15 @@ async def _reply(ctx, b, t, d, price) -> Reply:
                      [card("Отрицательный баланс", [row("Баланс", money(b.balance)), row("Пополнить на", amt, True)],
                            [btn], note=f"Расчёт: долг {money(abs(b.balance))} + 10 ₽ запаса.")])
     if c == 6:
+        rows, cond = service_info(ctx, b, whitelist.MOBILE_INTERNET)
         return Reply("У вас не подключена услуга «Мобильный интернет», поэтому интернета нет. Её можно подключить.",
-                     [card("Нет услуги «Мобильный интернет»", [], [act_button(ctx, "Подключить «Мобильный интернет»", "1244", "activate")])])
+                     [card("Нет услуги «Мобильный интернет»", rows,
+                           [act_button(ctx, "Подключить «Мобильный интернет»", "1244", "activate")], note=cond)])
     if c == 7:
+        rows, cond = service_info(ctx, b, whitelist.AVAILABLE_INTERNET)
         return Reply("У вас подключён «Доступный интернет»: с ним работают только Госуслуги и ВК. Его можно отключить.",
-                     [card("«Доступный интернет»", [], [act_button(ctx, "Отключить «Доступный интернет»", "2027", "deactivate")])])
+                     [card("«Доступный интернет»", rows,
+                           [act_button(ctx, "Отключить «Доступный интернет»", "2027", "deactivate")], note=cond)])
     arts = await kb_search(ctx, "настройка точки доступа APN")
     apn = (arts[0].get("text") or "").strip()[:300] if arts else ""
     ctx.session.followup = "apn"

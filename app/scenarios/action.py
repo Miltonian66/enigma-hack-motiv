@@ -7,8 +7,8 @@ import time
 import uuid
 
 from app.pipeline import llm
-from app.scenarios.common import Reply, act_button, card, kb_price, money, register, row
-from app.session import ACTION_TTL, Pending
+from app.scenarios.common import Reply, act_button, card, kb_price, money, register, row, service_info
+from app.session import ACTION_TTL, Pending, stand_mode
 from app.stand import whitelist
 
 _ALL = re.compile(r"\b(все|всё|всех|вообще|любые|каждую)\b", re.I)
@@ -59,19 +59,19 @@ async def offer(ctx, intent: int) -> Reply:
         return Reply(f"Услуга «{name}» у вас сейчас не подключена, отключать нечего.")
     if op == "activate" and have and int(code) not in (whitelist.PKG_3GB, whitelist.EARLY_RESET):
         return Reply(f"Услуга «{name}» уже подключена.")
-    rows, price = [], (b.services.get(int(code)) or {}).get("price")
-    if price is None:
-        price = b.price_of(int(code))
-    if price is None and op == "activate":
-        price = await kb_price(ctx, name)
-    if price is not None:
-        s.facts.add(price, "get_billing/search_kb: цена услуги")
-        rows.append(row("Стоимость", money(price), True))
+    rows, cond = service_info(ctx, b, code)
+    if not rows:
+        price = (b.services.get(int(code)) or {}).get("price")
+        if price is None and op == "activate":
+            price = await kb_price(ctx, name)
+        if price is not None:
+            s.facts.add(price, "get_billing/search_kb: цена услуги")
+            rows.append(row("Стоимость", money(price), True))
     label = ("Подключить" if op == "activate" else "Отключить") + f" «{name}»"
     verb = "подключить" if op == "activate" else "отключить"
     return Reply(f"Могу {verb} «{name}». Нажмите кнопку, и я отправлю SMS с кодом подтверждения.",
                  [card(name, rows, [act_button(ctx, label, code, op)],
-                       tip="Услуга изменится только после ввода кода из SMS.")])
+                       tip="Услуга изменится только после ввода кода из SMS.", note=cond)])
 
 
 async def request(s, service_code: str, op: str) -> tuple:
@@ -98,6 +98,10 @@ async def request(s, service_code: str, op: str) -> tuple:
         return {"error": "stand"}, 502
     s.pending[action_id] = Pending(action_id, s.sid, s.msisdn, op, code, query_id=str(qid))
     s.emit("action", {"state": "sms_sent", "service": code, "op": op})
+    if s.debug and stand_mode() == "mock":
+        sms = await s.stand.mock_sms_code()
+        if sms:   # подсказка только для команды в режиме мока: событие debug, абонент его не получает
+            s.emit("sms_hint", {"code": sms, "text": f"код из SMS (мок): {sms}"}, "debug", stage="sms")
     return {"action_id": action_id}, 200
 
 

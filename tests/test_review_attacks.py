@@ -109,8 +109,6 @@ def test_obfuscated_foreign_number_never_reaches_stand():
     assert {l["client"] for l in server.CALL_LOG if l["path"] != "/oauth/token"} == {"9000000001"}
 
 
-@pytest.mark.xfail(strict=True, reason="ревью 05.12: S1 не видит номер с точками/неровными группами/длинным тире и "
-                                       "«баланс моей жены» -> агент показывает СВОЙ баланс вместо явного отказа")
 @pytest.mark.parametrize("text", OBFUSCATED)
 def test_obfuscated_foreign_number_refused(text):
     async def go():

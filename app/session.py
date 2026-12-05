@@ -31,6 +31,18 @@ def token_map() -> dict:
     return m
 
 
+SCENARIO_NAMES = ["Белые списки", "Охлаждение SIM", "Абонплата не списана", "Пакет исчерпан", "Минусовой баланс",
+                  "Нет услуги интернета", "«Доступный интернет»", "Всё в норме"]
+
+
+def subscribers_list() -> list:
+    """Все абоненты из конфигурации (для переключателя в панели отладки): [{"n", "label"}]."""
+    out = []
+    for i, msisdn in enumerate(token_map().values(), 1):
+        out.append({"n": i, "label": SCENARIO_NAMES[i - 1] if i <= len(SCENARIO_NAMES) else f"Абонент …{msisdn[-4:]}"})
+    return out
+
+
 def resolve_msisdn(token: str | None) -> str | None:
     tokens = token_map()
     if token and token in tokens:

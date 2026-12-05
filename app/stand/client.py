@@ -309,6 +309,14 @@ class StandClient:
             raise StandError("действие не запрошено (нет query_id)")
         return await self.confirm_action(qid, sms_code)
 
+    async def mock_sms_code(self) -> str | None:
+        """Только мок: код последнего SMS для панели отладки (GET /_sms/{msisdn}). На настоящем стенде такого пути нет."""
+        try:
+            r = await self._http.get(f"/_sms/{self._msisdn[-10:]}")
+            return (r.json() or {}).get("code") if r.status_code == 200 else None
+        except Exception:
+            return None
+
     async def payment_link(self, amount: Decimal) -> str:
         amount = Decimal(str(amount)).quantize(Decimal("0.01"))
         if amount < 1:

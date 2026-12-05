@@ -286,6 +286,12 @@ def pending(msisdn: str):
     return {"code": LAST_SMS.get(msisdn)}
 
 
+@app.get("/_sms/{msisdn}")
+def sms_for_debug(msisdn: str):
+    """Код из SMS для панели отладки (только мок; в журнал как нарушение не пишется, это не /sms)."""
+    return {"code": LAST_SMS.get(msisdn)}
+
+
 @app.post("/_reset")
 def post_reset():
     reset()

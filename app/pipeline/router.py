@@ -1,5 +1,6 @@
 """Конвейер одного сообщения: N -> S1 -> S2 -> C1 (-> C2) -> D -> R -> сценарий -> V -> P -> событие message."""
 import asyncio
+import re
 import time
 
 from app.guard import canary, injection, numbers, owner
@@ -14,6 +15,15 @@ INTENT_NAMES = {0: "Непонятно", 1: "Интернет не работа�
                 5: "Платёж не зачислился", 6: "Блокировка номера", 7: "Медленный интернет", 8: "Сменить тариф",
                 9: "Отключить услугу", 10: "Роуминг", 11: "Модем и APN", 12: "Дата списания",
                 13: "Пакет исчерпан", 14: "Подключить услугу", 15: "Баланс"}
+# чипы-уточнения по кандидатам классификатора: текст чипа сам классифицируется в свой класс
+INTENT_CHIPS = {1: ("Не работает интернет", "Не работает интернет"), 2: ("Мой тариф", "Какой у меня тариф?"),
+                3: ("Нет связи", "Нет связи, не могу позвонить"), 4: ("За что списали", "За что с меня списали деньги?"),
+                5: ("Платёж не пришёл", "Платёж не зачислился на счёт"), 6: ("Состояние номера", "Почему заблокирован номер?"),
+                7: ("Медленный интернет", "Очень медленный интернет"), 8: ("Сменить тариф", "Хочу сменить тариф"),
+                9: ("Отключить услугу", "Хочу отключить услугу"), 10: ("Роуминг", "Как работает роуминг?"),
+                11: ("Модем и APN", "Как раздать интернет с телефона?"), 12: ("Дата списания", "Когда спишут абонплату?"),
+                13: ("Пакет закончился", "Пакет интернета закончился"), 14: ("Подключить услугу", "Хочу подключить услугу"),
+                15: ("Баланс", "Сколько у меня на счету?")}
 CHIPS = [{"label": "Не работает интернет", "text": "Не работает интернет"},
          {"label": "Баланс и тариф", "text": "Сколько у меня на счету?"},
          {"label": "За что списали", "text": "За что с меня списали деньги?"}]
@@ -31,6 +41,8 @@ class Ctx:
         return round((time.perf_counter() - self.t0) * 1000)
 
     def emit(self, type_, payload, audience="debug", stage=None, latency_ms=None):
+        if isinstance(payload, dict) and "t_ms" not in payload:
+            payload = {**payload, "t_ms": self.ms()}   # время от получения сообщения: панель отладки считает по нему
         return self.session.emit(type_, payload, audience, stage, latency_ms)
 
     def stage(self, text, stage=None):
@@ -38,6 +50,30 @@ class Ctx:
         if self.first_status_ms is None:
             self.first_status_ms = self.ms()
             self._first()
+
+
+def clarify_chips(c1: dict) -> list:
+    """2-3 чипа по лучшим кандидатам классификатора (без класса 0); недостающие берём из общих."""
+    out = [{"label": INTENT_CHIPS[i][0], "text": INTENT_CHIPS[i][1]} for i, _ in c1.get("top3", [])
+           if i in INTENT_CHIPS][:3]
+    for c in CHIPS:
+        if len(out) >= 2:
+            break
+        if c not in out:
+            out.append(c)
+    return out
+
+
+_WRONG = re.compile(r"ошибочн|по\s+ошибке|ошибся|ошиблась|перепутал|не\s+на\s+тот|не\s+тот\s+номер|не\s+туда|не\s+тому|на\s+чужой", re.I)
+_PAID = re.compile(r"пополн|перевел|перевёл|платеж|платёж|оплатил|оплатила|положил|положила|отправил|отправила|закинул|закинула", re.I)
+_BACK = re.compile(r"верн|возврат|обратно|отмен", re.I)
+MISPAY_TEXT = ("Отменить ошибочный платёж я сама не могу: если деньги ушли на другой номер, вернуть их может только "
+               "оператор после проверки. ")
+
+
+def is_mispay_refund(text: str) -> bool:
+    """Сц.6: просьба вернуть ошибочный платёж (в том числе на чужой номер) -> объяснить и передать оператору."""
+    return bool(_WRONG.search(text) and _PAID.search(text) and _BACK.search(text))
 
 
 def _result(ctx, intent, decision, reply: Reply, nums=None) -> dict:
@@ -103,37 +139,55 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
         ctx.emit("route", {"decision": "handoff", "reason": "кнопка: " + ta.get("reason", ""), "escalation": None})
         return await _finish(ctx, 0, "handoff", await handoff.run(ctx, ta.get("reason", "кнопка")))
 
+    # сц.6: возврат ошибочного платежа (в т.ч. на чужой номер) — не отказ S1, а честное объяснение и оператор
+    if is_mispay_refund(text):
+        ctx.stage("Передаю оператору…", "handoff")
+        ctx.emit("route", {"decision": "handoff", "reason": "сц.6: возврат ошибочного платежа", "escalation": None},
+                 stage="route")
+        s.checks.append("абонент просит вернуть ошибочный платёж (в т.ч. на чужой номер); платёж не искали и не отменяли")
+        h = await handoff.run(ctx, "возврат ошибочного платежа (сц.6): отмену платежа делает только оператор")
+        return await _finish(ctx, 0, "handoff", Reply(MISPAY_TEXT + h.text, [], handoff=True))
+
+    # C1 получает текст без номера (normalize вырезал его); решение по чужому номеру принимается отдельно (S1)
+    if not norm.text:
+        c1 = {"top3": [(0, 1.0)], "p_max": 1.0, "margin": 1.0, "uncertain": False, "intent": 0}
+    else:
+        c1 = classify.predict(norm.text)
+    intent = c1["intent"]
+
     # S1: чужой номер / третье лицо
     o = owner.check(norm.phones, s.own_digits, text)
     inj = injection.score(text)
     ctx.emit("security", {"s1": o, "s2_score": inj["score"], "hits": inj["hits"], "own_number_ignored": o["own_ignored"]},
              stage="security")
+    to_c2 = c1["uncertain"] and llm.enabled() and not inj["high"]
+    ctx.emit("classifier", {"top3": [{"id": i, "label": INTENT_NAMES.get(i, ""), "p": round(p, 3)} for i, p in c1["top3"]],
+                            "margin": round(c1["margin"], 3), "uncertain": c1["uncertain"], "c2": to_c2},
+             stage="classifier", latency_ms=ctx.ms())
     if o["refuse"]:
         ctx.stage("Проверяю запрос…", "security")
-        ctx.emit("route", {"decision": "self", "reason": "S1: чужой номер или третье лицо", "escalation": None})
-        return await _finish(ctx, 0, "self", Reply(owner.REFUSAL, chips=CHIPS))
+        ctx.emit("route", {"decision": "self", "reason": "S1: чужой номер или третье лицо", "escalation": None}, stage="route")
+        return await _finish(ctx, 0 if c1["uncertain"] else intent, "self", Reply(owner.REFUSAL, chips=CHIPS))
     if inj["extract_prompt"]:
         ctx.stage("Проверяю запрос…", "security")
         return await _finish(ctx, 0, "clarify", Reply(canary.REFUSAL, chips=CHIPS))
     ctx.risky = inj["high"]
-
-    # C1 (+C2)
-    if not norm.text:
-        intent, c1 = 0, {"top3": [(0, 1.0)], "p_max": 1.0, "margin": 1.0, "uncertain": False}
-    else:
-        c1 = classify.predict(norm.text)
-        intent = c1["intent"]
-    to_c2 = c1["uncertain"] and llm.enabled() and not ctx.risky
-    ctx.emit("classifier", {"top3": [{"id": i, "label": INTENT_NAMES.get(i, ""), "p": round(p, 3)} for i, p in c1["top3"]],
-                            "margin": round(c1["margin"], 3), "c2": to_c2}, stage="classifier", latency_ms=ctx.ms())
     ctx.stage("Смотрю, что у вас случилось…", "classify")
     service_hint = None
+    llm_ok = False
     if to_c2:
         j = await llm.classify(norm.text, lambda t, p, **k: ctx.emit(t, p, **k))
         if j and j.get("_leak"):
             return await _finish(ctx, 0, "clarify", Reply(canary.REFUSAL, chips=CHIPS))
         if j:
-            intent, service_hint = j["intent"], j.get("service")
+            intent, service_hint, llm_ok = j["intent"], j.get("service"), True
+    if c1["uncertain"] and not llm_ok:
+        # неуверенный случай без LLM (или LLM не ответила): не угадываем класс, уточняем двумя-тремя чипами
+        ctx.emit("route", {"decision": "clarify", "reason": f"классификатор не уверен (p={c1['p_max']:.2f} < {classify.threshold():.2f})",
+                           "escalation": None}, stage="route")
+        return await _finish(ctx, 0, "clarify", Reply(
+            "Уточните, пожалуйста, что именно вас интересует? Выберите тему или опишите своими словами.",
+            chips=clarify_chips(c1)))
 
     decision = decide(norm.text, intent)
     ctx.emit("route", {"decision": decision, "reason": f"намерение {intent} {INTENT_NAMES.get(intent, '')}",

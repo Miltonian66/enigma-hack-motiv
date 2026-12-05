@@ -80,6 +80,22 @@ async def kb_price(ctx, query: str) -> Decimal | None:
     return None
 
 
+def service_info(ctx, b, code) -> tuple:
+    """Цена с периодом и условия услуги из профиля (available_services): ([row], условия | None)."""
+    a = (getattr(b, "available", None) or {}).get(int(code))
+    if not a or a.get("price_rub") is None:
+        return [], None
+    price = Decimal(str(a["price_rub"]))
+    period = str(a.get("period") or "").strip()
+    cond = str(a.get("conditions") or "").strip() or None
+    f = ctx.session.facts
+    f.add(price, f"available_services.{code}.price_rub")
+    if cond:
+        f.add_text(cond, f"available_services.{code}.conditions")
+    value = "бесплатно" if price == 0 else money(price) + (f" {period}" if period else "")
+    return [row("Стоимость", value, True)], cond
+
+
 def register(s, b=None, t=None):
     """Значения из прочитанных данных стенда — допустимые числа (источник указан)."""
     if b is not None:
