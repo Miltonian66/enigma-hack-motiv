@@ -7,9 +7,11 @@ import time
 import uuid
 
 from app.pipeline import llm
+from app.scenarios import handoff
 from app.scenarios.common import Reply, act_button, card, kb_price, money, register, row, service_info
 from app.session import ACTION_TTL, Pending, stand_mode
 from app.stand import whitelist
+from app.stand.client import CheckParseError, StandReadOnly
 
 _ALL = re.compile(r"\b(все|всё|всех|вообще|любые|каждую)\b", re.I)
 _OFF = re.compile(r"отключ|убер|отпис|выключ|удал|отмен", re.I)
@@ -93,8 +95,21 @@ async def request(s, service_code: str, op: str) -> tuple:
             s.emit("action", {"state": "refused", "reason": "whitelist"})
             return {"error": "not_allowed"}, 400
         qid = await s.stand.request_action(int(code), op)   # POST /services/check, SMS уходит абоненту
+    except CheckParseError as e:
+        # стенд ответил на check в незнакомом виде: код не отправлен, абонента передаём оператору (если стенд принимает)
+        h = await handoff.send(s, f"check не вернул query_id: {e}; действие {op} {code} не оформлено",
+                               f"{op} {whitelist.SERVICES.get(int(code), code)}")
+        s.emit("action", {"state": "refused", "reason": "CheckParseError",
+                          "text": "Не получилось отправить код подтверждения. " + h.text}, "user+debug")
+        return {"error": "stand"}, 502
+    except StandReadOnly as e:
+        s.emit("action", {"state": "refused", "reason": "StandReadOnly",
+                          "text": "Сейчас сервис работает в режиме проверки: подключать, отключать услуги и создавать ссылки на оплату нельзя. "
+                                  "Ничего не отправлено и не изменено."}, "user+debug")
+        return {"error": "readonly"}, 503
     except Exception as e:
-        s.emit("action", {"state": "refused", "reason": type(e).__name__, "text": "Не получилось отправить код. Попробуйте позже или позовите оператора."}, "user+debug")
+        what = "создать ссылку на оплату" if op == "payment_link" else "отправить код"
+        s.emit("action", {"state": "refused", "reason": type(e).__name__, "text": f"Не получилось {what}. Попробуйте позже или позовите оператора."}, "user+debug")
         return {"error": "stand"}, 502
     s.pending[action_id] = Pending(action_id, s.sid, s.msisdn, op, code, query_id=str(qid))
     s.emit("action", {"state": "sms_sent", "service": code, "op": op})
@@ -122,6 +137,9 @@ async def confirm(s, action_id: str, sms_code: str) -> tuple:
         await asyncio.sleep(wait)   # быстрее, чем человек введёт код, не подтверждаем
     try:
         await s.stand.confirm_action(p.query_id, sms_code)   # POST /services/confirm
+    except StandReadOnly:
+        s.emit("action", {"state": "refused", "reason": "StandReadOnly"})
+        return {"ok": False, "error": "readonly", "text": "Сервис работает в режиме проверки: подтвердить действие нельзя, ничего не изменено."}, 503
     except Exception:
         s.emit("action", {"state": "refused", "reason": "bad_sms_code"})
         return {"ok": False, "error": "bad_sms_code", "text": "Код не подошёл. Проверьте SMS."}, 400

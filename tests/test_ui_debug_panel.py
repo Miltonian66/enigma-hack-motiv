@@ -22,3 +22,13 @@ def test_subscriber_never_sees_debug_even_with_user_debug_events():
 
 def test_team_sees_panel_and_all_subscribers():
     assert run("debug") == {"dbgHidden": False, "leftHidden": False, "subs": 11}
+
+
+def test_session_error_shows_message_not_silent():
+    """M7: /api/session вернул 401 -> понятное сообщение сервера, чат не молчит."""
+    assert run("err401") == {"warn": ["Сессия истекла. Откройте чат заново из приложения."]}
+
+
+def test_session_500_without_json_shows_message():
+    w = run("err500")["warn"]
+    assert len(w) == 1 and "500" in w[0]

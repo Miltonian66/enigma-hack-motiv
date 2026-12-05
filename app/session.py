@@ -1,6 +1,7 @@
 """Сессия: cookie sid -> абонент из токена. dialog_id случайный. Debug включает только сервер."""
 import asyncio
 import os
+import re
 import secrets
 import time
 import uuid
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 from app.bus import bus
 from app.guard.numbers import Facts
 from app.stand import whitelist
-from app.stand.client import StandClient
+from app.stand.client import StandClient, StandError, StandHandoff, looks_like_jwt
 
 ACTION_TTL = 300
 
@@ -52,14 +53,49 @@ def resolve_msisdn(token: str | None) -> str | None:
     return None
 
 
+class TokenRejected(Exception):
+    """Токен WebView не принят: status — что ответить странице, text — что показать абоненту."""
+    def __init__(self, status: int, error: str, text: str):
+        super().__init__(error)
+        self.status, self.error, self.text = status, error, text
+
+
+async def identify_external(token: str):
+    """Настоящий access_token стенда (JWT): номер узнаём только через GET /profile с этим токеном.
+    Номер из клиента и claims токена не принимаем. -> (msisdn10, StandClient с токеном и профилем в кэше)."""
+    client = stand_factory("", lambda t, p: None, access_token=token)
+    try:
+        p = await client.get_profile()
+        msisdn = re.sub(r"\D", "", str((p.get("owner") or {}).get("msisdn") or ""))[-10:]
+        if len(msisdn) != 10:
+            raise TokenRejected(401, "no_owner", "Не удалось определить номер по токену. Откройте чат заново из приложения.")
+        return msisdn, client
+    except TokenRejected:
+        await client.aclose()
+        raise
+    except StandHandoff as e:
+        await client.aclose()
+        raise TokenRejected(403, "denied", "Этот номер нельзя обслужить в чате: " + (
+            "номер отключён, обратитесь в офис продаж." if e.code == 10003
+            else "корпоративный номер, обслуживание идёт через вашего корпоративного менеджера или по договору.")) from e
+    except StandError as e:
+        await client.aclose()
+        if e.status in (401, 403):
+            raise TokenRejected(401, "token_expired", "Сессия истекла. Откройте чат заново из приложения.") from e
+        raise TokenRejected(502, "stand_unavailable", "Сервис данных сейчас недоступен. Попробуйте через минуту.") from e
+    except Exception as e:
+        await client.aclose()
+        raise TokenRejected(502, "stand_unavailable", "Сервис данных сейчас недоступен. Попробуйте через минуту.") from e
+
+
 def debug_enabled(team_key: str | None) -> bool:
     key = os.environ.get("TEAM_KEY", "")
     return (os.environ.get("DEBUG_PANEL") == "1" and bool(key) and bool(team_key)
             and secrets.compare_digest(team_key, key))
 
 
-def default_stand_factory(msisdn: str, on_event) -> StandClient:
-    return StandClient(msisdn, on_event=on_event)
+def default_stand_factory(msisdn: str, on_event, access_token: str | None = None) -> StandClient:
+    return StandClient(msisdn, on_event=on_event, access_token=access_token)
 
 
 stand_factory = default_stand_factory   # тесты подменяют
@@ -80,7 +116,7 @@ class Pending:
 
 
 class Session:
-    def __init__(self, sid: str, token: str | None, msisdn: str, debug: bool):
+    def __init__(self, sid: str, token: str | None, msisdn: str, debug: bool, stand=None):
         self.sid, self.token, self.msisdn, self.debug = sid, token, msisdn[-10:], debug
         self.own_digits = "7" + msisdn[-10:]   # как normalize() записывает номера из текста
         self._synced = None
@@ -100,7 +136,11 @@ class Session:
         self.history: list = []
         self.prefetch: asyncio.Task | None = None
         bus.open(self.dialog_id)
-        self.stand = stand_factory(msisdn, self._on_stand)
+        if stand is not None:     # клиент уже авторизован токеном WebView
+            stand._on_event = self._on_stand
+            self.stand = stand
+        else:
+            self.stand = stand_factory(msisdn, self._on_stand)
 
     def emit(self, type_, payload, audience="debug", stage=None, latency_ms=None):
         return bus.publish(self.dialog_id, type_, payload, audience, stage, latency_ms)

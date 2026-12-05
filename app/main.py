@@ -14,6 +14,7 @@ from app import session as sess
 from app.bus import bus, visible
 from app.pipeline import router
 from app.scenarios import action
+from app.stand.client import looks_like_jwt
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 @contextlib.asynccontextmanager
@@ -69,7 +70,9 @@ async def health():
 async def api_session(request: Request):
     body = await _body(request)
     debug = _debug(request)
-    token = request.cookies.get("motiv_token")
+    auth = request.headers.get("authorization", "")
+    bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    token = (bearer if sess.stand_mode() != "mock" else "") or request.cookies.get("motiv_token")
     sid = request.cookies.get("sid")
     new_sid = False
     sub = body.get("subscriber")
@@ -79,20 +82,26 @@ async def api_session(request: Request):
             return JSONResponse({"error": "forbidden"}, 403)
         token, new_sid = tokens[sub - 1], True       # переключатель: всегда новая сессия
     msisdn = sess.resolve_msisdn(token)
+    ext_client = None
+    if not msisdn and token and sess.stand_mode() != "mock" and looks_like_jwt(token):
+        try:   # настоящий токен стенда: номер даёт только GET /profile с ним
+            msisdn, ext_client = await sess.identify_external(token)
+        except sess.TokenRejected as e:
+            return JSONResponse({"error": e.error, "message": e.text}, e.status)
     if not msisdn:
-        return JSONResponse({"error": "no_token"}, 401)
+        return JSONResponse({"error": "no_token", "message": "Не удалось определить абонента. Откройте чат заново из приложения."}, 401)
     for old in [s for s in list(sess.store.by_dialog.values()) if sid and s.sid == sid]:
         sess.store.by_dialog.pop(old.dialog_id, None)
         asyncio.create_task(old.close())
     if new_sid or not sid:
         sid = secrets.token_urlsafe(24)
-    s = sess.Session(sid, token, msisdn, debug)
+    s = sess.Session(sid, token, msisdn, debug, stand=ext_client)
     sess.store.add(s)
     await s.start_prefetch()
     r = JSONResponse({"dialog_id": s.dialog_id,
                       **({"debug": True, "subscribers": sess.subscribers_list()} if debug else {})})
     r.set_cookie("sid", sid, **_ck(request))
-    if new_sid:
+    if new_sid or ext_client is not None:
         r.set_cookie("motiv_token", token, **_ck(request))
     return r
 

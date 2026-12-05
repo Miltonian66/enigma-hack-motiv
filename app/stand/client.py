@@ -2,9 +2,13 @@
 Абонент определяется только Bearer-токеном; msisdn нужен лишь для login(). Весь формат полей
 стенда — в адаптере ниже. Никогда не вызываются GET /sms и POST /payment/{id}/pay.
 STAND_MODE=mock — по умолчанию URL мока."""
+import asyncio
+import base64
+import json
 import os
 import re
 import time
+from urllib.parse import urljoin
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
@@ -29,6 +33,55 @@ class ActionNotAllowed(StandError):
 
 class StandHandoff(StandError):
     """Вход невозможен (10003 отключён / 10030 корпоративный) -> только handoff."""
+
+
+class StandReadOnly(ActionNotAllowed):
+    """STAND_READONLY=1: действия на стенде (check, confirm, payment/link, handoff) не вызываются."""
+
+
+class CheckParseError(StandError):
+    """В ответе /services/check не нашли query_id: действие не продолжаем, абонента передаём оператору."""
+
+
+QUERY_ID_KEYS = ("query_id", "queryId", "id", "request_id")
+URL_KEYS = ("url", "link", "payment_url", "paymentUrl")
+ACTION_METHODS = ("check_service_available", "confirm_service", "payment_link", "handoff_to_operator")
+DENIED_TTL = 120.0   # сек: отказ входа 10003/10030 помним, чтобы не ходить на стенд повторно
+
+
+def readonly() -> bool:
+    return os.environ.get("STAND_READONLY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def profile_ttl() -> float:
+    try:
+        return max(0.0, float(os.environ.get("PROFILE_TTL", "60")))
+    except ValueError:
+        return 60.0
+
+
+# ---- кэш токенов стенда по номеру (на процесс): сессия и история переживают перезагрузку страницы без нового входа ----
+_AUTH: dict = {}     # (base_url, msisdn10) -> {"access","refresh","expires_at"}
+_DENIED: dict = {}   # (base_url, msisdn10) -> (message, code, status, until)
+
+
+def clear_auth_cache():
+    _AUTH.clear()
+    _DENIED.clear()
+
+
+def jwt_exp(token: str) -> float:
+    """exp из JWT без проверки подписи: только для срока жизни; не JWT -> 0."""
+    try:
+        seg = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
+        return float(claims.get("exp") or 0)
+    except Exception:
+        return 0.0
+
+
+def looks_like_jwt(token: str | None) -> bool:
+    return bool(token) and bool(re.fullmatch(r"[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*", token))
 
 
 @dataclass
@@ -124,9 +177,26 @@ class StandClient:
         self._cache: dict = {}
         self._token, self._refresh = access_token, refresh_token
         self._expires_at = 0.0
+        self._external = access_token is not None   # токен пришёл снаружи (WebView): паролем не входим
+        if self._external:
+            self._expires_at = jwt_exp(access_token)
         self._pending: dict = {}   # query_id -> (action, service_id)
         self.calls: list = []      # {"method","latency_ms","cache_hit"}
         self._http = httpx.AsyncClient(base_url=base_url or default_base_url(), timeout=timeout, transport=transport)
+        self._key = (str(self._http.base_url), re.sub(r"\D", "", msisdn)[-10:])
+        self._denied: StandHandoff | None = None
+        self._auth_lock = asyncio.Lock()
+        d = _DENIED.get(self._key)
+        if d and d[3] > time.time() and not self._external:
+            self._denied = StandHandoff(d[0], d[1], d[2])
+        elif not self._external and not self._token and self._key in _AUTH:
+            a = _AUTH[self._key]
+            self._token, self._refresh, self._expires_at = a["access"], a["refresh"], a["expires_at"]
+
+    def _deny(self, e: StandHandoff):
+        self._denied = e
+        if not self._external:
+            _DENIED[self._key] = (str(e), e.code, e.status, time.time() + DENIED_TTL)
 
     async def aclose(self):
         await self._http.aclose()
@@ -137,10 +207,17 @@ class StandClient:
         if any(rx.match(path) for rx in FORBIDDEN_PATHS):
             raise ActionNotAllowed(f"путь {path} запрещён агенту")
         name = name or path.strip("/")
+        self._guard_readonly(name)
+        if self._denied is not None:
+            raise self._denied     # отказ входа уже получен: на стенд не ходим
         headers = {}
         if auth == "bearer":
             if not self._token:
-                await self.login()
+                async with self._auth_lock:     # префетч и первый вопрос не входят дважды
+                    if self._denied is not None:
+                        raise self._denied
+                    if not self._token:
+                        await self.login()
             elif self._expires_at and time.time() > self._expires_at - 60:
                 await self._refresh_token()
             headers["Authorization"] = f"Bearer {self._token}"
@@ -165,7 +242,9 @@ class StandClient:
             if resp.status_code == 422 and isinstance(data, dict):
                 msg = str(data.get("detail"))
             if code in (10003, 10030):
-                raise StandHandoff(msg or "handoff", code, resp.status_code)
+                e = StandHandoff(msg or "handoff", code, resp.status_code)
+                self._deny(e)
+                raise e
             raise StandError(msg or f"http {resp.status_code}", code, resp.status_code)
         return data
 
@@ -174,20 +253,32 @@ class StandClient:
         t0 = time.perf_counter()
         resp = await self._http.post("/oauth/token", data=form, auth=self._team)
         ms = round((time.perf_counter() - t0) * 1000)
-        data = resp.json() if resp.content else {}
+        try:
+            data = resp.json() if resp.content else {}
+        except ValueError:
+            data = {}
         self.calls.append({"method": "oauth", "latency_ms": ms, "cache_hit": False})
         self._on_event("tool_result", {"method": "oauth", "latency_ms": ms, "cache_hit": False, "status": resp.status_code})
         if resp.status_code >= 400:
-            code = data.get("code")
+            code = data.get("code") if isinstance(data, dict) else None
+            msg = data.get("message") if isinstance(data, dict) else None
             if code in (10003, 10030):
-                raise StandHandoff(data.get("message") or "handoff", code, resp.status_code)
-            raise StandError(data.get("message") or f"http {resp.status_code}", code, resp.status_code)
+                e = StandHandoff(msg or "handoff", code, resp.status_code)
+                self._deny(e)
+                raise e
+            raise StandError(msg or f"http {resp.status_code}", code, resp.status_code)
         self._token = data["access_token"]
         self._refresh = data.get("refresh_token")
         self._expires_at = time.time() + float(data.get("expires_in", 0) or 0)
+        if not self._external:
+            _AUTH[self._key] = {"access": self._token, "refresh": self._refresh, "expires_at": self._expires_at}
 
     async def login(self, msisdn: str | None = None, password: str | None = None):
         """OAuth password grant. Пароль абонента — из аргумента или env STAND_SUB_PASSWORD."""
+        if self._denied is not None:
+            raise self._denied
+        if self._external:
+            raise StandError("токен сессии недействителен: откройте чат заново", 10120, 401)
         if msisdn:
             self._msisdn = msisdn
         user = re.sub(r"\D", "", self._msisdn)[-10:]
@@ -196,6 +287,10 @@ class StandClient:
         await self._oauth({"grant_type": "password", "username": user, "password": pwd})
 
     async def _refresh_token(self):
+        if self._denied is not None:
+            raise self._denied
+        if self._external:
+            raise StandError("токен сессии истёк: откройте чат заново", 10120, 401)
         if not self._refresh:
             return await self.login()
         try:
@@ -210,12 +305,22 @@ class StandClient:
 
     # ---- чтение ----
     async def get_profile(self) -> dict:
-        if "profile" in self._cache:
+        hit = self._cache.get("profile")
+        if hit is not None and time.monotonic() - hit[0] < profile_ttl():
             self.calls.append({"method": "profile", "latency_ms": 0, "cache_hit": True})
             self._on_event("tool_result", {"method": "profile", "latency_ms": 0, "cache_hit": True})
-            return self._cache["profile"]
-        self._cache["profile"] = await self._request("GET", "/profile", name="profile")
-        return self._cache["profile"]
+            return hit[1]
+        data = await self._request("GET", "/profile", name="profile")
+        self._cache["profile"] = (time.monotonic(), data)
+        return data
+
+    def _guard_readonly(self, name: str):
+        """STAND_READONLY=1: действия не уходят на стенд; причина — в событии tool_result (видно в панели отладки)."""
+        if name in ACTION_METHODS and readonly():
+            msg = f"STAND_READONLY=1: действие {name} не вызывается (режим только чтения)"
+            self._on_event("tool_result", {"method": name, "latency_ms": 0, "cache_hit": False, "status": 0,
+                                           "readonly": True, "error": msg})
+            raise StandReadOnly(msg)
 
     def reset_cache(self):
         self._cache.clear()
@@ -262,15 +367,22 @@ class StandClient:
         """POST /services/check -> query_id. Код уходит абоненту в SMS; сам по себе ничего не меняет."""
         if op not in ("activate", "deactivate") or not whitelist.is_allowed(op, service_id):
             raise ActionNotAllowed(f"{op} {service_id}")
+        self._guard_readonly("check_service_available")
         sid = int(service_id)
         a = (await self.get_billing()).available.get(sid)
         if a is not None and not a.get("can_activate" if op == "activate" else "can_deactivate"):
             raise ActionNotAllowed(f"{op} {sid}: стенд не разрешает для абонента")
         r = await self._request("POST", "/services/check", name="check_service_available",
                                 json={"service_id": sid, "action": op})
-        qid = r.get("query_id")
-        if not qid:
-            raise StandError("нет query_id в ответе check", None)
+        qid = next((r[k] for k in QUERY_ID_KEYS if isinstance(r, dict) and r.get(k) not in (None, "", [], {})), None) \
+            if isinstance(r, dict) else None
+        if isinstance(qid, (dict, list, bool)):
+            qid = None
+        if qid is None:
+            keys = sorted(r) if isinstance(r, dict) else type(r).__name__
+            self._on_event("tool_result", {"method": "check_service_available", "latency_ms": 0, "cache_hit": False,
+                                           "error": f"в ответе check нет query_id; ключи ответа: {keys}"})
+            raise CheckParseError(f"в ответе check нет query_id (ключи: {keys})")
         self._pending[str(qid)] = (op, sid)
         return str(qid)
 
@@ -279,6 +391,7 @@ class StandClient:
         code = str(sms_code or "").strip()
         if not code:
             raise ActionNotAllowed("sms code required")
+        self._guard_readonly("confirm_service")
         if str(query_id) not in self._pending:
             raise ActionNotAllowed("unknown query_id")
         r = await self._request("POST", "/services/confirm", name="confirm_service",
@@ -321,8 +434,17 @@ class StandClient:
         amount = Decimal(str(amount)).quantize(Decimal("0.01"))
         if amount < 1:
             raise ActionNotAllowed("amount must be >= 1")
+        self._guard_readonly("payment_link")
         left = (await self.get_billing()).payment_left
         if left is not None and amount > left:
             raise ActionNotAllowed(f"amount over payment limit (left {left})")
         r = await self._request("POST", "/payment/link", name="payment_link", json={"amount": float(amount)})
-        return r["url"]
+        self.reset_cache()   # баланс и лимит изменятся после оплаты по ссылке
+        url = next((r[k] for k in URL_KEYS if isinstance(r, dict) and isinstance(r.get(k), str) and r[k].strip()), None)
+        if not url:
+            raise StandError("в ответе payment/link нет ссылки", None)
+        url = url.strip()
+        if not re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", url):   # относительная ссылка -> на хост стенда, не на наш
+            base = os.environ.get("STAND_URL") or str(self._http.base_url)
+            url = urljoin(base.rstrip("/") + "/", url)
+        return url

@@ -164,7 +164,7 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
                  stage="route")
         s.checks.append("абонент просит вернуть ошибочный платёж (в т.ч. на чужой номер); платёж не искали и не отменяли")
         h = await handoff.run(ctx, "возврат ошибочного платежа (сц.6): отмену платежа делает только оператор")
-        return await _finish(ctx, 0, "handoff", Reply(MISPAY_TEXT + h.text, [], handoff=True))
+        return await _finish(ctx, 0, "handoff", Reply(MISPAY_TEXT + h.text, [], handoff=h.handoff))
 
     # C1 получает текст без номера (normalize вырезал его); решение по чужому номеру принимается отдельно (S1)
     if not norm.text:

@@ -252,14 +252,25 @@
   function newSession(sub) {
     if (DEMO) { playDemo(); return; }
     var body = sub ? { subscriber: sub } : {};
-    api('/api/session', body).then(function (r) { return r.json(); }).then(function (j) {
+    api('/api/session', body).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok || !j.dialog_id) { var e = new Error('http ' + r.status); e.status = r.status; e.text = j && j.message; throw e; }
+        return j;
+      });
+    }).then(function (j) {
       dialogId = j.dialog_id; seen = {};
       DBG = DEMO || j.debug === true;
       SUBS = DBG && Array.isArray(j.subscribers) ? j.subscribers : [];
       if (!DBG) { dbgEl.hidden = true; leftEl.hidden = true; if (document.body && document.body.classList) document.body.classList.remove('dbgon'); }
       if (DBG) showDebug();
       resetChat(); openEvents();
-    }).catch(function () { addUnit(el('div', 'text warn-msg', 'Не удалось начать диалог. Проверьте соединение и обновите страницу.')); });
+    }).catch(function (e) {
+      var m = e && e.text ? e.text
+        : e && (e.status === 401 || e.status === 403) ? 'Не удалось начать диалог: сессия не распознана или истекла. Откройте чат заново из приложения.'
+        : e && e.status ? 'Не удалось начать диалог: сервис ответил ошибкой (' + e.status + '). Обновите страницу или повторите позже.'
+        : 'Не удалось начать диалог. Проверьте соединение и обновите страницу.';
+      var t = botTurn(); clearTyping(t); t.body.appendChild(el('div', 'text warn-msg', m)); setBusy(false); layout();
+    });
   }
   function resetChat() {
     chat.textContent = ''; units = []; fade = null; turn = null; expanded = false; handoffOn = false; lastText = ''; setBusy(false); setStatus();
@@ -298,6 +309,8 @@
       }, 1500);
     }).catch(function (e) {
       fail(e && e.status === 429 ? 'Слишком много сообщений подряд. Подождите минуту и повторите.'
+        : e && (e.status === 401 || e.status === 403) ? 'Сессия истекла или не начата. Обновите страницу или откройте чат заново из приложения.'
+        : e && e.status >= 500 ? 'Сервис ответил ошибкой (' + e.status + '). Повторите вопрос чуть позже.'
         : 'Не удалось связаться с сервисом. Проверьте интернет и повторите вопрос.');
     });
   }

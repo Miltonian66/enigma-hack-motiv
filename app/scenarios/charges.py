@@ -5,7 +5,7 @@ from decimal import Decimal
 from datetime import date, timedelta
 
 from app.pipeline import llm
-from app.scenarios.common import Reply, act_button, card, fmt_date, money, register, row, to_date
+from app.scenarios.common import Reply, act_button, card, fmt_date, money, register, row, service_info, to_date
 from app.stand import whitelist
 
 
@@ -58,6 +58,20 @@ async def run(ctx) -> Reply:
             paid.append(o)
             if len(buttons) < 2:
                 buttons.append(act_button(ctx, f"Отключить «{whitelist.SERVICES[int(code)]}»", code, "deactivate"))
+    # платные услуги абонента, которых нет среди последних списаний (например «Переадресация» 113): тоже предлагаем отключить
+    extra = []
+    shown = {b_["action"]["service_code"] for b_ in buttons}
+    for code in sorted(whitelist.PAID_DISABLE):
+        a = b.available.get(code)
+        if str(code) in shown or code not in b.services or not a or not a.get("can_deactivate"):
+            continue
+        rows_p, _ = service_info(ctx, b, code)
+        if not rows_p or Decimal(str(a["price_rub"])) == 0:
+            continue
+        name_p = whitelist.SERVICES[code]
+        extra.append(row(f"«{name_p}»", rows_p[0]["value"]))
+        buttons.append(act_button(ctx, f"Отключить «{name_p}»", code, "deactivate"))
+    rows += extra
     top = ops[0]
     facts = {"sum": money(top["sum"]), "name": top["name"], "date": fmt_date(top["date"])}
     template = f"Последнее списание: {facts['date']}, {facts['name']}, {facts['sum']}."
