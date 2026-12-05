@@ -102,8 +102,6 @@ def test_gov_only_state():
 
 # ---------- дефекты ревью 9
 
-@pytest.mark.xfail(strict=True, reason="N1 (ревью 9): «есть ли в списке ВТБ» -> «в списке ВТБ» в текущем списке нет — "
-                                       "ВТБ в списке есть; «в (белом) списке» не срезается в начале названия")
 @pytest.mark.parametrize("q", ["есть ли в списке ВТБ", "есть ли в белом списке ВТБ"])
 def test_n1_is_in_list_prefix_false_negative(q):
     c, _ = _warm()
@@ -111,19 +109,16 @@ def test_n1_is_in_list_prefix_false_negative(q):
     assert fin["text"].startswith("Да, есть в списке") and "«ВТБ»" in fin["text"]
 
 
-@pytest.mark.xfail(strict=True, reason="n2 (ревью 9): «есть ли в списке Сбер» -> в тексте «в списке Сбер» вместо «Сбер»")
 def test_n2_sber_name_echo():
     c, _ = _warm()
     assert chat(c, "есть ли в списке Сбер")["text"] == "«Сбер» в текущем списке нет."
 
 
-@pytest.mark.xfail(strict=True, reason="n3 (ревью 9): множественное число и «в белом списке» в конце не распознаны")
 @pytest.mark.parametrize("q", ["работают ли госуслуги", "Госуслуги работают?", "ВТБ есть в белом списке?"])
 def test_n3_plural_and_tail_not_recognized(q):
     assert wlist.extract_name(q)
 
 
-@pytest.mark.xfail(strict=True, reason="n4 (ревью 9): «а где <обычное слово>» вне _TOPIC уходит в проверку сайта")
 @pytest.mark.parametrize("q", ["а где ответ", "а где чек", "а где кэшбек", "а где перевод"])
 def test_n4_where_plain_word_hijacked(q):
     c, _ = _warm()

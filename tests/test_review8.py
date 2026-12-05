@@ -221,7 +221,7 @@ def test_yandex_absent_with_source():
 
 
 def test_category_labels_only_from_stand_or_neutral_other():
-    """m4 исправлено: заголовки только стенда; блоки без заголовка — одна наша нейтральная категория OTHER; сумма = 71."""
+    """m4 исправлено: заголовки только стенда; блоки без заголовка — пять наших категорий, помечены в коде; сумма = 71."""
     raw = json.loads((server.FIXTURES / "kb" / "kb_search_белые_списки.json").read_text(encoding="utf-8"))
     heads = {ln.split("|", 1)[0].strip() for r in raw["results"] for ln in r["text"].split("\n") if "|" in ln}
     parsed = wlist.parse([r["text"] for r in sorted(raw["results"], key=lambda r: r["id"]) if r["section"] == "Белые списки"])
