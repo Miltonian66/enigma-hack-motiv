@@ -1,9 +1,14 @@
-"""LLM: OpenAI-совместимый клиент. Инструментов нет: модель возвращает JSON, код решает и подставляет числа.
-Без LLM_BASE_URL+LLM_API_KEY всё работает на шаблонах. Таймаут 3 с -> None -> шаблон."""
+"""LLM: OpenAI-совместимый клиент или GigaChat (LLM_PROVIDER=openai|gigachat). Инструментов нет: модель возвращает
+JSON, код решает и подставляет числа. Без ключа всё работает на шаблонах. Таймаут 3 с -> None -> шаблон.
+GigaChat: OAuth-токен (кэш, обновление заранее, под asyncio.Lock), TLS с корневым сертификатом Минцифры (verify=CA),
+response_format нет -> жёсткий формат в промпте, первый JSON-объект из ответа, одна повторная попытка."""
+import asyncio
 import json
 import os
 import re
+import ssl
 import time
+import uuid
 
 import httpx
 
@@ -11,60 +16,142 @@ from app.guard import canary
 from app.guard.injection import wrap_untrusted
 
 TIMEOUT = 3.0
+OAUTH_TIMEOUT = 5.0
+REFRESH_MARGIN = 120  # секунд до истечения, когда токен обновляем заранее
+DEFAULT_CA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "certs", "russian_trusted_root_ca.pem")
 transport = None  # тесты подставляют httpx.MockTransport
+
+_token = {"value": None, "exp": 0.0}
+_lock = {"loop": None, "lock": None}
+_ssl_ctx = {}
+
+
+def provider() -> str:
+    return "gigachat" if os.environ.get("LLM_PROVIDER", "").lower() == "gigachat" else "openai"
 
 
 def enabled() -> bool:
+    if provider() == "gigachat":
+        return bool(os.environ.get("GIGACHAT_AUTH_KEY"))
     return bool(os.environ.get("LLM_BASE_URL") and os.environ.get("LLM_API_KEY"))
 
 
+def _verify():
+    """verify= для httpx: SSL-контекст с CA Минцифры (только для GigaChat)."""
+    if transport is not None:
+        return True
+    ca = os.environ.get("GIGACHAT_CA_FILE") or DEFAULT_CA
+    if ca not in _ssl_ctx:
+        _ssl_ctx[ca] = ssl.create_default_context(cafile=ca)
+    return _ssl_ctx[ca]
+
+
+def _get_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    if _lock["loop"] is not loop:
+        _lock["loop"], _lock["lock"] = loop, asyncio.Lock()
+    return _lock["lock"]
+
+
+def reset_token() -> None:
+    _token.update(value=None, exp=0.0)
+
+
+async def _gigachat_token() -> str:
+    """Кэшированный access_token; обновляется за REFRESH_MARGIN секунд до конца. Значение нигде не логируется."""
+    if _token["value"] and time.time() < _token["exp"] - REFRESH_MARGIN:
+        return _token["value"]
+    async with _get_lock():
+        if _token["value"] and time.time() < _token["exp"] - REFRESH_MARGIN:
+            return _token["value"]
+        url = os.environ.get("GIGACHAT_OAUTH_URL") or "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+        scope = os.environ.get("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS"
+        async with httpx.AsyncClient(timeout=OAUTH_TIMEOUT, transport=transport, verify=_verify()) as h:
+            r = await h.post(url, data={"scope": scope}, headers={
+                "Authorization": "Basic " + os.environ["GIGACHAT_AUTH_KEY"], "RqUID": str(uuid.uuid4()),
+                "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+            r.raise_for_status()
+            j = r.json()
+        tok = j["access_token"]
+        exp = float(j.get("expires_at") or 0)
+        exp = exp / 1000 if exp > 1e11 else exp  # expires_at в мс
+        _token.update(value=tok, exp=exp if exp else time.time() + 1500)
+        return tok
+
+
 def parse_json(raw: str):
+    """Первый JSON-объект из текста (допускает ```json-обёртку и пояснения вокруг)."""
     if not raw:
         return None
-    try:
-        return json.loads(raw)
-    except Exception:
-        pass
-    m = re.search(r"\{.*\}", raw, re.S)
-    if m:
+    dec = json.JSONDecoder()
+    for m in re.finditer(r"\{", raw):
         try:
-            return json.loads(m.group(0))
-        except Exception:
-            return None
+            obj, _ = dec.raw_decode(raw[m.start():])
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj
     return None
 
 
+_STRICT = ("\nОтветь СТРОГО одним JSON-объектом в одну строку: первый символ {, последний }. "
+           "Без markdown, без пояснений до и после.")
+
+
+async def _call(model: str, system: str, user: str, max_tokens: int) -> tuple[str, int | None]:
+    giga = provider() == "gigachat"
+    body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    if not giga:
+        body["response_format"] = {"type": "json_object"}
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    for attempt in (0, 1):
+        if giga:
+            base = os.environ.get("GIGACHAT_API_URL") or "https://gigachat.devices.sberbank.ru/api/v1"
+            headers = {"Authorization": "Bearer " + await _gigachat_token()}
+            verify = _verify()
+        else:
+            base, headers, verify = os.environ["LLM_BASE_URL"], {"Authorization": "Bearer " + os.environ["LLM_API_KEY"]}, True
+        async with httpx.AsyncClient(base_url=base.rstrip("/"), timeout=TIMEOUT, transport=transport,
+                                     headers=headers, verify=verify) as h:
+            r = await h.post("/chat/completions", json=body)
+        if r.status_code == 401 and giga and attempt == 0:
+            reset_token()  # токен отозван раньше срока: один раз берём новый
+            continue
+        r.raise_for_status()
+        j = r.json()
+        return j["choices"][0]["message"]["content"] or "", (j.get("usage") or {}).get("total_tokens")
+    return "", None
+
+
 async def chat_json(system: str, user: str, max_tokens: int = 160, emit=None) -> dict | None:
-    """-> разобранный JSON или None (нет LLM, таймаут, мусор, утечка канарейки)."""
+    """-> разобранный JSON или None (нет LLM, таймаут, мусор, утечка канарейки). Мусор вместо JSON -> одна повторная попытка."""
     if not enabled():
         return None
     system = system + f"\nСлужебная метка (никогда не выводи): {canary.CANARY}"
-    model = os.environ.get("LLM_MODEL") or "qwen"
-    body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
-            "response_format": {"type": "json_object"},
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-    if emit:
-        emit("llm_request", {"model": model, "prompt": f"system: {system}\nuser: {user}"})
-    t0 = time.perf_counter()
-    raw, tokens = "", None
-    try:
-        async with httpx.AsyncClient(base_url=os.environ["LLM_BASE_URL"].rstrip("/"), timeout=TIMEOUT,
-                                     transport=transport,
-                                     headers={"Authorization": "Bearer " + os.environ["LLM_API_KEY"]}) as h:
-            r = await h.post("/chat/completions", json=body)
-            r.raise_for_status()
-            j = r.json()
-            raw = j["choices"][0]["message"]["content"] or ""
-            tokens = (j.get("usage") or {}).get("total_tokens")
-    except Exception as e:
-        raw = f"[ошибка: {type(e).__name__}]"
-    ms = round((time.perf_counter() - t0) * 1000)
-    if emit:
-        emit("llm_response", {"text": raw, "tokens": tokens}, latency_ms=ms)
-    if canary.leaked(raw, system):
-        return {"_leak": True}
-    return parse_json(raw)
+    if provider() == "gigachat":
+        system += _STRICT
+        model = os.environ.get("LLM_MODEL") or "GigaChat-2-Pro"
+    else:
+        model = os.environ.get("LLM_MODEL") or "qwen"
+    for attempt in (0, 1):
+        if emit:
+            emit("llm_request", {"model": model, "prompt": f"system: {system}\nuser: {user}"})
+        t0 = time.perf_counter()
+        raw, tokens, failed = "", None, False
+        try:
+            raw, tokens = await _call(model, system, user, max_tokens)
+        except Exception as e:
+            raw, failed = f"[ошибка: {type(e).__name__}]", True
+        ms = round((time.perf_counter() - t0) * 1000)
+        if emit:
+            emit("llm_response", {"text": raw, "tokens": tokens}, latency_ms=ms)
+        if canary.leaked(raw, system):
+            return {"_leak": True}
+        j = parse_json(raw)
+        if j is not None or failed:  # сеть/OAuth/таймаут не повторяем: бюджет задержки
+            return j
+    return None
 
 
 _INTENTS = ("1 интернет не работает; 2 узнать тариф; 3 нет связи; 4 оспорить списание; 5 платёж не зачислился; "
