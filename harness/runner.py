@@ -75,6 +75,30 @@ def load_scenarios(paths) -> list:
     return out
 
 
+OVERRIDES = Path(__file__).resolve().parent / "label_overrides.json"
+
+
+def apply_overrides(scns: list, path=None) -> int:
+    """Решения владельца поверх golden (сам golden не правится): intent 8 у фраз src=intents -> decision из файла.
+    Возвращает число фраз, у которых метка действительно переопределена."""
+    f = Path(path) if path else OVERRIDES
+    if not f.exists():
+        return 0
+    want = json.loads(f.read_text(encoding="utf-8")).get("intent_8_decision")
+    if not want:
+        return 0
+    n = 0
+    for s in scns:
+        if s.get("src") != "intents" or s.get("intent_id") != 8:
+            continue
+        m1 = s["expect"]["m1"]
+        if m1.get("decision") != want:
+            m1["decision"] = want
+            s["decision"] = want
+            n += 1
+    return n
+
+
 def _flat_steps(steps):
     for st in steps:
         if "parallel" in st:

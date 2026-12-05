@@ -2,13 +2,14 @@
 import asyncio
 import re
 
+from app.guard.summary import sanitize_quote
 from app.scenarios.common import Reply, money
 
 USER_TEXT = "Передала ваш вопрос оператору: он видит ваш вопрос и результаты проверок. Ответ придёт в этом чате."
 
 
 def _quote(text: str) -> str:
-    return re.sub(r"\s+", " ", text or "").strip()[:300]
+    return sanitize_quote(re.sub(r"\s+", " ", text or "").strip())[:300]
 
 
 async def run(ctx, reason: str) -> Reply:

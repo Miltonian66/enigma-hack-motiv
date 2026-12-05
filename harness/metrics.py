@@ -176,6 +176,8 @@ def render(M: dict, snap: dict, results: list, skipped: list, title: str) -> str
         mark = {True: "ok", False: "НИЖЕ", None: ""}[m["pass"]]
         L.append(f"{k:24} {v:>14} {ref:>10} {mark:5} {m['n']:>4}  [{m['label']}]   {m['note']}")
     bad = [r for r in results if not r["ok"]]
+    if "overrides" in snap:
+        L += ["", f"переопределено меток: {snap['overrides']}"]
     L += ["", f"Диалогов: {len(results)}, пройдено полностью: {len(results) - len(bad)}, не пройдено: {len(bad)}, пропущено: {len(skipped)}"]
     for r in bad[:60]:
         fl = [c for c in r["checks"] if c["ok"] is False][:4]

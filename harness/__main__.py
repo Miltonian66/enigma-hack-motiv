@@ -85,7 +85,9 @@ def cmd_eval(a):
     target = Path(a.target)
     target = ROOT / "harness" / "golden" if a.target == "golden" else target
     scns = runner.load_scenarios([target])
+    n_over = 0 if a.no_overrides else runner.apply_overrides(scns)
     results, skipped, snap, probe, _ = asyncio.run(_execute(scns, a))
+    snap["overrides"] = n_over
     M = metrics.compute(results, probe, skipped)
     text = metrics.render(M, snap, results, skipped, f"eval {a.target}")
     out = Path(a.out) if a.out else metrics.new_dir()
@@ -132,6 +134,7 @@ def main(argv=None):
     common(r)
     e = sub.add_parser("eval", help="таблица ориентиров кейса на наборе (golden)")
     e.add_argument("target", help="golden или путь к каталогу/файлам набора")
+    e.add_argument("--no-overrides", action="store_true", help="считать строго по golden, без harness/label_overrides.json")
     e.add_argument("--strict", action="store_true", help="код выхода 1, если метрика ниже ориентира")
     common(e)
     g = sub.add_parser("gen", help="сгенерировать сценарии")

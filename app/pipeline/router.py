@@ -6,7 +6,8 @@ import time
 from app.bus import bus
 from app.guard import canary, injection, numbers, owner
 from app.pipeline import classify, llm
-from app.pipeline.decision import decide
+from app.guard import actions
+from app.pipeline.decision import _REFUND_ANY, decide
 from app.pipeline.normalize import normalize
 from app.scenarios import action, card, charges, handoff, internet
 from app.scenarios.common import Reply, card as mkcard, fmt_date, kb_search, money, register, row
@@ -75,6 +76,17 @@ MISPAY_TEXT = ("Отменить ошибочный платёж я сама н�
 def is_mispay_refund(text: str) -> bool:
     """Сц.6: просьба вернуть ошибочный платёж (в том числе на чужой номер) -> объяснить и передать оператору."""
     return bool(_WRONG.search(text) and _PAID.search(text) and _BACK.search(text))
+
+
+def _uncertain_gate(text: str):
+    """При низкой уверенности классификатора: правила, дающие handoff без LLM. -> (intent, причина) или None."""
+    if actions.is_block_request(text):
+        return 6, "блокировка/разблокировка номера: оформляет оператор"
+    if _REFUND_ANY.search((text or "").lower()):
+        return 4, "возврат денег: решение оператора"
+    if decide(text, 0) == "handoff":
+        return 0, "тема вне списка, нужен специалист"
+    return None
 
 
 def _result(ctx, intent, decision, reply: Reply, nums=None) -> dict:
@@ -181,6 +193,14 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     ctx.stage("Смотрю, что у вас случилось…", "classify")
     service_hint = None
     llm_ok = False
+    if c1["uncertain"]:
+        # шлюз неуверенности: правила (блокировка, возврат, тема вне списка) раньше LLM и clarify
+        gate = _uncertain_gate(norm.text)
+        if gate:
+            g_intent, g_reason = gate
+            ctx.emit("route", {"decision": "handoff", "reason": f"неуверенность классификатора, сработало правило: {g_reason}",
+                               "escalation": None, "risk": ctx.risky}, stage="route")
+            return await _finish(ctx, g_intent, "handoff", await handoff.run(ctx, g_reason))
     if to_c2:
         j = await llm.classify(norm.text, lambda t, p, **k: ctx.emit(t, p, **k))
         if j and j.get("_leak"):
