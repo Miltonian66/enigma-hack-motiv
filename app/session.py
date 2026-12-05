@@ -15,7 +15,7 @@ ACTION_TTL = 300
 
 
 def stand_mode() -> str:
-    return os.environ.get("STAND_MODE", "mock")
+    return os.environ.get("STAND_MODE") or "mock"
 
 
 def token_map() -> dict:
@@ -36,7 +36,7 @@ def resolve_msisdn(token: str | None) -> str | None:
     if token and token in tokens:
         return tokens[token]
     if not token and stand_mode() == "mock":
-        return tokens.get(os.environ.get("DEFAULT_TOKEN", "sub1"))
+        return tokens.get(os.environ.get("DEFAULT_TOKEN") or "sub1")
     return None
 
 

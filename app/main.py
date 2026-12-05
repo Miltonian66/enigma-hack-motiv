@@ -1,5 +1,6 @@
 """FastAPI: /api/session, /api/chat (ndjson), /events/{dialog_id} (SSE), /api/action/*, статика web/."""
 import asyncio
+import contextlib
 import json
 import secrets
 import time
@@ -15,8 +16,18 @@ from app.pipeline import router
 from app.scenarios import action
 
 WEB = Path(__file__).resolve().parents[1] / "web"
-app = FastAPI(title="Мотив: агент поддержки")
-COOKIE = dict(httponly=True, samesite="lax", path="/")
+@contextlib.asynccontextmanager
+async def lifespan(_):
+    from app.pipeline import classify
+    await asyncio.to_thread(lambda: classify.predict("привет"))   # прогрев: первый статус не ждёт загрузки модели
+    yield
+
+
+app = FastAPI(title="Мотив: агент поддержки", lifespan=lifespan)
+def _ck(request: Request) -> dict:
+    """За nginx: Secure, если снаружи https (X-Forwarded-Proto)."""
+    https = request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https" or request.url.scheme == "https"
+    return dict(httponly=True, samesite="lax", path="/", secure=https)
 
 
 def _debug(request: Request) -> bool:
@@ -43,9 +54,9 @@ async def index(request: Request, token: str | None = None, team: str | None = N
     """?token= — токен абонента (WebView), ?team= — ключ команды для панели отладки."""
     r = FileResponse(WEB / "index.html")
     if token:
-        r.set_cookie("motiv_token", token, **COOKIE)
+        r.set_cookie("motiv_token", token, **_ck(request))
     if team:
-        r.set_cookie("team_key", team, **COOKIE)
+        r.set_cookie("team_key", team, **_ck(request))
     return r
 
 
@@ -79,9 +90,9 @@ async def api_session(request: Request):
     sess.store.add(s)
     await s.start_prefetch()
     r = JSONResponse({"dialog_id": s.dialog_id, **({"debug": True} if debug else {})})
-    r.set_cookie("sid", sid, **COOKIE)
+    r.set_cookie("sid", sid, **_ck(request))
     if new_sid:
-        r.set_cookie("motiv_token", token, **COOKIE)
+        r.set_cookie("motiv_token", token, **_ck(request))
     return r
 
 

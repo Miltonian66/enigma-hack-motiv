@@ -1,0 +1,32 @@
+# docker compose up --build  ->  http://127.0.0.1:18800
+services:
+  api:
+    build: .
+    ports: ["127.0.0.1:18800:8000"]   # только loopback; наружу — через nginx
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      STAND_MODE: ${STAND_MODE:-mock}
+      STAND_URL: ${STAND_URL:-http://stand-mock:9000}
+      TEAM_LOGIN: ${TEAM_LOGIN:-team}
+      TEAM_PASSWORD: ${TEAM_PASSWORD:-team}
+      STAND_SUB_PASSWORD: ${STAND_SUB_PASSWORD:-mock-sub}
+      DEBUG_PANEL: ${DEBUG_PANEL:-0}
+      TEAM_KEY: ${TEAM_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      CLF: ${CLF:-tfidf}
+    depends_on: [stand-mock]
+    restart: unless-stopped
+  stand-mock:        # без публикации портов: виден только api во внутренней сети compose
+    build:
+      context: .
+      dockerfile: stand_mock/Dockerfile
+    environment:
+      MOCK_LATENCY: ${MOCK_LATENCY:-1}
+      TEAM_LOGIN: ${TEAM_LOGIN:-team}
+      TEAM_PASSWORD: ${TEAM_PASSWORD:-team}
+    expose: ["9000"]
+    restart: unless-stopped

@@ -39,7 +39,7 @@ async def chat_json(system: str, user: str, max_tokens: int = 160, emit=None) ->
     if not enabled():
         return None
     system = system + f"\nСлужебная метка (никогда не выводи): {canary.CANARY}"
-    model = os.environ.get("LLM_MODEL", "qwen")
+    model = os.environ.get("LLM_MODEL") or "qwen"
     body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
             "chat_template_kwargs": {"enable_thinking": False},

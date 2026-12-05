@@ -27,7 +27,7 @@ def _find_code(text: str):
 
 
 def _confirm_delay() -> float:
-    return float(os.environ.get("CONFIRM_MIN_DELAY", "2"))
+    return float(os.environ.get("CONFIRM_MIN_DELAY") or "2")
 
 
 async def offer(ctx, intent: int) -> Reply:
