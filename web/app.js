@@ -118,6 +118,7 @@
     gov: 'M3 10l9-6 9 6M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18', med: 'M9 3h6v6h6v6h-6v6H9v-6H3V9h6z',
     food: 'M7 3v8M5 3v5a2 2 0 004 0V3M7 11v10M17 3c-2 2-2 6 0 8v10', edu: 'M2 9l10-5 10 5-10 5zM6 11v5c3 2 9 2 12 0v-5',
     bank: 'M3 6h18v12H3zM3 10h18M6 15h4', transport: 'M5 4h14v12H5zM5 11h14M8 19v-3M16 19v-3',
+    fin: 'M4 19V9M10 19V5M16 19v-7M22 19H2M4 6l6-3 6 4 5-3', ngo: 'M12 20s-7-4.5-7-10a4 4 0 017-2.5A4 4 0 0119 10c0 5.5-7 10-7 10z',
     net: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', other: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'
   };
   function icon(kind) {

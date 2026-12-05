@@ -92,12 +92,22 @@ def test_pending_cleared_by_any_other_turn(breaker):
 
 
 # m4
-def test_categories_from_stand_or_neutral_and_sum_71():
+def test_categories_stand_plus_ours_and_sum_71():
     c, _ = open_chat("t1")
     fin = chat(c, "не работает интернет")
     groups = next(x["list"] for x in fin["cards"] if x.get("list"))["groups"]
     titles = [g["title"] for g in groups]
-    assert set(titles) == {"Банки", "Транспорт", "Еда", "Образование", "Интернет-провайдер", "Прочие сервисы из списка"}
-    assert sum(g["count"] for g in groups) == 71 and titles[-1] == "Прочие сервисы из списка"
-    assert "Победа" in next(g for g in groups if g["title"] == "Прочие сервисы из списка")["items"]
-    assert not any(t in titles for t in ("Госуслуги и госсервисы", "Медицина", "Финансы"))
+    assert set(titles) == {"Банки", "Транспорт", "Еда", "Образование", "Интернет-провайдер", wlist.GOV, wlist.MED,
+                           wlist.FIN, wlist.NGO, wlist.OTHER}
+    assert sum(g["count"] for g in groups) == 71 and titles[-1] == wlist.OTHER
+    assert "Победа" in next(g for g in groups if g["title"] == "Транспорт")["items"]
+
+
+def test_wl_categories_exact_and_sum():
+    c, _ = open_chat("t1")
+    fin = chat(c, "не работает интернет")
+    lst = next(x for x in fin["cards"] if x.get("list"))["list"]
+    g = {x["title"]: x["items"] for x in lst["groups"]}
+    assert lst["total"] == 71 == sum(len(v) for v in g.values())
+    assert "Госключ" in g[wlist.GOV] and "Мосбиржа" not in g[wlist.GOV] and "Победа" not in g[wlist.GOV]
+    assert len(g[wlist.OTHER]) <= 10

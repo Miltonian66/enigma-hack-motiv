@@ -92,6 +92,17 @@ def test_full_list_collapsed_in_card_with_all_fragments_and_source():
     assert not any(len(s) > 300 for s in [fin["text"]])
 
 
+def test_exact_categories_no_wrong_gov():
+    c, _ = open_chat()
+    groups = {g["title"]: g["items"] for g in wl_card(chat(c, "не работает интернет"))["list"]["groups"]}
+    gov = " ".join(groups[wlist.GOV])
+    assert "Мосбиржа" not in gov and "Победа" not in gov and "Центральный банк" not in gov
+    assert "Госключ" in groups[wlist.GOV] and "Мосбиржа" in groups[wlist.FIN] and "Победа" in groups["Транспорт"]
+    assert "Медси" in groups[wlist.MED]
+    assert sum(len(v) for v in groups.values()) == 71
+    assert len(groups[wlist.OTHER]) <= 10
+
+
 def test_no_duplicates_and_stand_names_untouched():
     c, _ = open_chat()
     got = names(wl_card(chat(c, "не работает интернет")))

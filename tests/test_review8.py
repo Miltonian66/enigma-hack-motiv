@@ -225,7 +225,8 @@ def test_category_labels_only_from_stand_or_neutral_other():
     raw = json.loads((server.FIXTURES / "kb" / "kb_search_белые_списки.json").read_text(encoding="utf-8"))
     heads = {ln.split("|", 1)[0].strip() for r in raw["results"] for ln in r["text"].split("\n") if "|" in ln}
     parsed = wlist.parse([r["text"] for r in sorted(raw["results"], key=lambda r: r["id"]) if r["section"] == "Белые списки"])
-    assert {c for c, _ in parsed} - heads == {wlist.OTHER} == {"Прочие сервисы из списка"}
+    ours = {wlist.GOV, wlist.MED, wlist.FIN, wlist.NGO, wlist.OTHER}     # наши категории (в коде помечены)
+    assert {c for c, _ in parsed} - heads == ours
     assert sum(len(v) for _, v in parsed) == 71
 
 
