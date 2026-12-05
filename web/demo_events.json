@@ -1,0 +1,355 @@
+[
+ {
+  "ts": 0,
+  "dialog_id": "demo",
+  "seq": 1,
+  "type": "user_message",
+  "audience": "user",
+  "stage": null,
+  "payload": {
+   "text": "Здравствуйте, это Ирина, у меня с утра не грузит интернет, номер 9XX 123-45-67, ничего не понимаю, что делать??"
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 14,
+  "dialog_id": "demo",
+  "seq": 2,
+  "type": "normalize",
+  "audience": "debug",
+  "stage": "normalize",
+  "payload": {
+   "original": "Здравствуйте, это Ирина, у меня с утра не грузит интернет…",
+   "normalized": "не грузит интернет",
+   "numbers": [
+    {
+     "value": "9XX 123-45-67",
+     "own": true
+    }
+   ]
+  },
+  "latency_ms": 14
+ },
+ {
+  "ts": 96,
+  "dialog_id": "demo",
+  "seq": 3,
+  "type": "classifier",
+  "audience": "debug",
+  "stage": "classifier",
+  "payload": {
+   "top3": [
+    {
+     "id": 1,
+     "label": "Интернет не работает",
+     "p": 0.93
+    },
+    {
+     "id": 4,
+     "label": "Списали деньги",
+     "p": 0.04
+    },
+    {
+     "id": 2,
+     "label": "Узнать тариф",
+     "p": 0.02
+    }
+   ],
+   "margin": 0.89,
+   "c2": false
+  },
+  "latency_ms": 82
+ },
+ {
+  "ts": 110,
+  "dialog_id": "demo",
+  "seq": 4,
+  "type": "route",
+  "audience": "debug",
+  "stage": "route",
+  "payload": {
+   "decision": "self",
+   "reason": "порог 0.80, большая модель не нужна",
+   "escalation": null
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 180,
+  "dialog_id": "demo",
+  "seq": 5,
+  "type": "stage",
+  "audience": "user+debug",
+  "stage": "balance",
+  "payload": {
+   "text": "Проверяю баланс…",
+   "ms": 600
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 190,
+  "dialog_id": "demo",
+  "seq": 6,
+  "type": "tool_call",
+  "audience": "debug",
+  "stage": "balance",
+  "payload": {
+   "method": "get_billing"
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 780,
+  "dialog_id": "demo",
+  "seq": 7,
+  "type": "tool_result",
+  "audience": "debug",
+  "stage": "balance",
+  "payload": {
+   "method": "get_billing",
+   "raw": {
+    "balance": 120.0
+   },
+   "cache_hit": false
+  },
+  "latency_ms": 580
+ },
+ {
+  "ts": 800,
+  "dialog_id": "demo",
+  "seq": 8,
+  "type": "stage",
+  "audience": "user+debug",
+  "stage": "tariff",
+  "payload": {
+   "text": "Проверяю пакет…",
+   "ms": 600
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 1400,
+  "dialog_id": "demo",
+  "seq": 9,
+  "type": "tool_result",
+  "audience": "debug",
+  "stage": "tariff",
+  "payload": {
+   "method": "get_tariff_status",
+   "raw": {
+    "fee": 450.0,
+    "gb": 0,
+    "status": 3
+   },
+   "cache_hit": false
+  },
+  "latency_ms": 610
+ },
+ {
+  "ts": 1420,
+  "dialog_id": "demo",
+  "seq": 10,
+  "type": "stage",
+  "audience": "user+debug",
+  "stage": "rules",
+  "payload": {
+   "text": "Сверяю с регламентом…"
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 1430,
+  "dialog_id": "demo",
+  "seq": 11,
+  "type": "diagnose",
+  "audience": "debug",
+  "stage": "rules",
+  "payload": {
+   "checks": [
+    {
+     "n": 1,
+     "name": "Белые списки",
+     "note": "флаг не установлен",
+     "hit": false
+    },
+    {
+     "n": 2,
+     "name": "Период охлаждения SIM",
+     "note": "услуги 2207/2208 нет",
+     "hit": false
+    },
+    {
+     "n": 3,
+     "name": "Абонплата не списана",
+     "note": "0 ГБ и статус списания 3",
+     "hit": true
+    },
+    {
+     "n": 4,
+     "name": "Пакет исчерпан",
+     "note": "не проверялось: остановка на №3",
+     "skipped": true
+    },
+    {
+     "n": 5,
+     "name": "Минусовой баланс",
+     "note": "не проверялось: остановка на №3",
+     "skipped": true
+    },
+    {
+     "n": 6,
+     "name": "Нет услуги 1244",
+     "note": "не проверялось: остановка на №3",
+     "skipped": true
+    },
+    {
+     "n": 7,
+     "name": "«Доступный интернет»",
+     "note": "не проверялось: остановка на №3",
+     "skipped": true
+    },
+    {
+     "n": 8,
+     "name": "Всё в норме",
+     "note": "не проверялось: остановка на №3",
+     "skipped": true
+    }
+   ],
+   "formula": "450 − 120 + 0,01 = 330,01"
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 1500,
+  "dialog_id": "demo",
+  "seq": 12,
+  "type": "llm_request",
+  "audience": "debug",
+  "stage": "llm",
+  "payload": {
+   "model": "large",
+   "tokens": 412,
+   "prompt": "system: Ты помощник Мотив. Числа бери только из facts.\nfacts: {cause:3, fee:450.00, balance:120.00, topup:330.01, gb:0}\nuser: «Здравствуйте, это Ирина, у меня с утра не грузит…»"
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 2540,
+  "dialog_id": "demo",
+  "seq": 13,
+  "type": "llm_response",
+  "audience": "debug",
+  "stage": "llm",
+  "payload": {
+   "tokens": 96,
+   "text": "Причина: абонентская плата не списана. Пополните на 330,01 ₽, затем включите и выключите авиарежим."
+  },
+  "latency_ms": 1040
+ },
+ {
+  "ts": 2560,
+  "dialog_id": "demo",
+  "seq": 14,
+  "type": "number_check",
+  "audience": "debug",
+  "stage": "verify",
+  "payload": {
+   "numbers": [
+    {
+     "value": "330.01",
+     "source": "расчёт правил (450 − 120 + 0,01)"
+    },
+    {
+     "value": "450",
+     "source": "get_tariff_status"
+    },
+    {
+     "value": "120",
+     "source": "get_billing"
+    },
+    {
+     "value": "0 ГБ",
+     "source": "get_tariff_status"
+    }
+   ]
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 2570,
+  "dialog_id": "demo",
+  "seq": 15,
+  "type": "message",
+  "audience": "user",
+  "stage": "answer",
+  "payload": {
+   "text": "Здравствуйте, Ирина! Нашла причину, ничего страшного.",
+   "cards": [
+    {
+     "title": "Причина: абонентская плата не списана",
+     "rows": [
+      {
+       "label": "Абонплата",
+       "value": "450 ₽"
+      },
+      {
+       "label": "Баланс",
+       "value": "120 ₽"
+      },
+      {
+       "label": "Остаток пакета",
+       "value": "0 ГБ"
+      },
+      {
+       "label": "Пополнить на",
+       "value": "330,01 ₽",
+       "big": true
+      }
+     ],
+     "buttons": [
+      {
+       "label": "Пополнить 330,01 ₽",
+       "action": {
+        "service_code": "topup",
+        "op": "pay"
+       }
+      }
+     ],
+     "tip": "После пополнения включите и выключите авиарежим на 5 секунд: связь вернётся.",
+     "note": "пример данных"
+    }
+   ],
+   "chips": [
+    {
+     "label": "Пополнить",
+     "primary": true,
+     "text": "Пополнить"
+    },
+    {
+     "label": "Другой вопрос",
+     "text": "У меня другой вопрос"
+    },
+    {
+     "label": "Позвать оператора",
+     "text": "Позовите оператора"
+    }
+   ]
+  },
+  "latency_ms": null
+ },
+ {
+  "ts": 2600,
+  "dialog_id": "demo",
+  "seq": 16,
+  "type": "summary",
+  "audience": "debug",
+  "stage": "done",
+  "payload": {
+   "first_status_ms": 180,
+   "total_ms": 2570,
+   "cost": 0.21
+  },
+  "latency_ms": null
+ }
+]

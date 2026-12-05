@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Помощник Мотив</title>
+<link rel="stylesheet" href="styles.css">
+</head><body>
+<div class="page" id="page">
+  <aside class="left" id="left" hidden>
+    <h2>Тестовый абонент</h2>
+    <p>Стенд: 8 абонентов. Выбор открывает новую сессию и новый диалог.</p>
+    <div id="subs"></div>
+  </aside>
+  <main class="mid">
+    <div class="phone">
+      <div class="head">
+        <img class="av" src="avatar.svg" alt="">
+        <div><h1>Помощник Мотив</h1><div class="st">онлайн</div></div>
+        <span class="ai">ИИ</span>
+      </div>
+      <div class="chat" id="chat"></div>
+      <div class="handoff" id="handoff" hidden>Оператор подключён и видит ваш вопрос</div>
+      <div class="chips" id="chips"></div>
+      <form class="inp" id="form" autocomplete="off">
+        <input id="text" placeholder="Напишите сообщение" aria-label="Сообщение">
+        <button type="submit">Отправить</button>
+      </form>
+    </div>
+  </main>
+  <aside class="dbg" id="dbg" hidden></aside>
+</div>
+<script src="debug.js"></script>
+<script src="app.js"></script>
+</body></html>
