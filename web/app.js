@@ -112,8 +112,12 @@
   function requestAction(t, card, btn, act) {
     btn.disabled = true;
     var done = function (res) {
-      var id = res && res.action_id;
-      showSms(card, id);
+      if (res && res.url) {   // пополнение: ссылка на оплату вместо SMS
+        var a = el('a', 'pay', 'Перейти к оплате'); a.href = res.url; a.target = '_blank'; a.rel = 'noopener';
+        card.appendChild(a); layout(); return;
+      }
+      if (!res || !res.action_id) { btn.disabled = false; cardErr(card, 'Не удалось отправить запрос'); return; }
+      showSms(card, res.action_id);
     };
     if (DEMO) { done({ action_id: 'demo-1' }); return; }
     api('/api/action/request', { service_code: act.service_code, op: act.op })

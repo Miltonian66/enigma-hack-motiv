@@ -6,3 +6,4 @@ pytest
 scikit-learn>=1.4
 numpy
 joblib
+python-multipart

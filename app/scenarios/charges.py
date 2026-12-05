@@ -1,0 +1,57 @@
+"""Сц.2/4: детализация -> объяснение; платная услуга -> предложить отключить. Возврат решает decision -> оператору."""
+import asyncio
+from datetime import date, timedelta
+
+from app.pipeline import llm
+from app.scenarios.common import Reply, act_button, card, fmt_date, money, register, row, to_date
+from app.stand import whitelist
+
+
+def _ops(det: dict) -> list:
+    out = []
+    for o in det.get("operations") or []:
+        name = o.get("name") or o.get("number") or {"fee": "Абонентская плата", "sms": "SMS", "call": "Звонок"}.get(o.get("type"), "операция")
+        amount = o.get("sum", o.get("price"))
+        d = to_date(o.get("date"))
+        if amount is None or d is None:
+            continue
+        out.append({"name": str(name), "sum": amount, "date": d, "service_id": o.get("service_id")})
+    return sorted(out, key=lambda x: x["date"], reverse=True)
+
+
+async def run(ctx) -> Reply:
+    s = ctx.session
+    await s.ready()
+    ctx.stage("Смотрю детализацию…", "detalization")
+    to = date.today()
+    try:
+        det, b = await asyncio.gather(s.stand.get_detalization((to - timedelta(days=31)).isoformat(), to.isoformat()),
+                                      s.stand.get_billing())
+    except TypeError:
+        det, b = await asyncio.gather(s.stand.get_detalization(), s.stand.get_billing())
+    register(s, b)
+    ops = _ops(det)
+    s.checks.append(f"прочитана детализация: операций {len(ops)}")
+    if not ops:
+        return Reply(escalate="списаний в детализации не нашла", escalate_note="спор о списании")
+    rows = [row(f"{fmt_date(o['date'])} · {o['name']}", money(o["sum"])) for o in ops[:4]]
+    for o in ops[:4]:
+        s.facts.add(o["sum"], "get_detalization.operations")
+        s.facts.add_date(o["date"], "get_detalization.operations.date")
+    buttons = []
+    paid = []
+    for o in ops:
+        code = whitelist.resolve_service(o["service_id"] if o.get("service_id") is not None else o["name"])
+        if code is not None and whitelist.is_allowed("deactivate", code) and int(code) in b.services:
+            paid.append(o)
+            if len(buttons) < 2:
+                buttons.append(act_button(ctx, f"Отключить «{whitelist.SERVICES[int(code)]}»", code, "deactivate"))
+    top = ops[0]
+    facts = {"sum": money(top["sum"]), "name": top["name"], "date": fmt_date(top["date"])}
+    template = f"Последнее списание: {facts['date']}, {facts['name']}, {facts['sum']}."
+    text = await llm.phrase("Объясни абоненту, за что было последнее списание.", facts,
+                            "{{date}} списано {{sum}}: {{name}}.", ctx.emit) if llm.enabled() else template
+    if buttons:
+        text += " Это платная услуга, если она не нужна, её можно отключить."
+    return Reply(text, [card("Списания за последний период", rows, buttons,
+                             tip="Если не согласны со списанием, напишите «верните деньги», я передам оператору.")])
