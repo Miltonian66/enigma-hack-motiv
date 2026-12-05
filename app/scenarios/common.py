@@ -57,11 +57,11 @@ def text_button(ctx, label, action: str, **kw) -> dict:
     return {"label": label, "text": label}
 
 
-async def kb_search(ctx, query: str) -> list:
+async def kb_search(ctx, query: str, limit: int | None = None) -> list:
     """Статьи KB — недоверенный текст; опасные по сигналу риска отбрасываем. Числа KB допустимы (источник search_kb)."""
     from app.guard.injection import kb_text_is_clean
     try:
-        arts = await ctx.session.stand.search_kb(query)
+        arts = await (ctx.session.stand.search_kb(query, limit=limit) if limit else ctx.session.stand.search_kb(query))
     except Exception:
         return []
     out = []

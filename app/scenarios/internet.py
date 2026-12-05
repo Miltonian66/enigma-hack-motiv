@@ -2,6 +2,7 @@
 import asyncio
 
 from app.scenarios import diagnose as dg
+from app.scenarios import wlist
 from app.scenarios.common import Reply, act_button, card, fmt_date, kb_price, kb_search, money, register, row, service_info, text_button, to_date
 from app.stand import whitelist
 
@@ -58,14 +59,8 @@ async def _reply(ctx, b, t, d, price) -> Reply:
     c = d.cause
     s = ctx.session
     if c == 1:
-        arts = await kb_search(ctx, "белые списки сервисы")
-        tip = None
-        btns = []
-        if arts:
-            btns = [text_button(ctx, "Список доступных сервисов", "kb", query="белые списки сервисы")]
-        return Reply("Сейчас действуют ограничения: интернет работает только для сервисов из белого списка. "
-                     "Срок снятия ограничений назвать не могу.",
-                     [card("Белые списки", [row("Ограничения", "действуют")], btns, tip)])
+        s.wl_active = True
+        return wlist.reply(await wlist.load(ctx), None, True, ctx)
     if c == 2:
         btn = text_button(ctx, "Пройти проверку", "handoff", reason="период охлаждения SIM: нужна проверка (капча), ссылки нет")
         return Reply("После замены SIM действует период охлаждения: интернет ограничен, пока вы не пройдёте проверку.",

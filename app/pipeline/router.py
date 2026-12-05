@@ -9,7 +9,7 @@ from app.pipeline import classify, llm
 from app.guard import actions
 from app.pipeline.decision import _REFUND_ANY, decide, is_operator_request, is_weak_operator_request, has_topic_beyond_request, mentions_operator
 from app.pipeline.normalize import normalize
-from app.scenarios import action, card, charges, handoff, internet
+from app.scenarios import action, card, charges, handoff, internet, wlist
 from app.scenarios.common import Reply, card as mkcard, fmt_date, kb_search, money, register, row
 from app.stand.client import SessionExpired, StandError, StandHandoff
 
@@ -149,12 +149,16 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
 
     # кнопки-тексты («Не помогло», «Перезагрузить тариф»...)
     ta = s.text_actions.get(text.strip())
+    if ta and ta["action"] in ("kb", "wl_ask"):
+        # справочные кнопки белых списков: не handoff, оператор не нужен
+        ctx.stage("Ищу в списке…", "kb")
+        ctx.emit("route", {"decision": "self", "reason": "кнопка: белые списки", "escalation": None}, stage="route")
+        if ta["action"] == "wl_ask":
+            s.followup = "wl_check"
+            return await _finish(ctx, 0, "self", Reply("Напишите название сайта или сервиса: проверю по списку."))
+        return await _finish(ctx, 0, "self", wlist.reply(await wlist.load(ctx), None, True, ctx))
     if ta:
         ctx.stage("Передаю оператору…", "handoff")
-        if ta["action"] == "kb":
-            arts = await kb_search(ctx, ta["query"])
-            r = Reply(arts[0]["text"][:500] if arts else "Не нашла список.", [])
-            return await _finish(ctx, 0, "self", r)
         ctx.emit("route", {"decision": "handoff", "reason": "кнопка: " + ta.get("reason", ""), "escalation": None})
         return await _finish(ctx, 0, "handoff", await handoff.run(ctx, ta.get("reason", "кнопка")))
 
@@ -213,6 +217,10 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
         ctx.emit("route", {"decision": "handoff", "reason": reason, "escalation": None, "risk": inj["high"]}, stage="route")
         return await _finish(ctx, 0, "handoff", await handoff.run(ctx, reason))
     ctx.risky = inj["high"]
+    # белые списки: «а где Яндекс», «работает ли X», «проверь сайт X» (при активных белых списках или с упоминанием списка)
+    wl = await _whitelist_question(ctx, text, norm, c1)
+    if wl is not None:
+        return await _finish(ctx, intent, "self", wl)
     ctx.stage("Смотрю, что у вас случилось…", "classify")
     service_hint = None
     llm_ok = False
@@ -268,6 +276,34 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     if reply.escalate:
         return await _escalate(ctx, intent, esc_decision, reply)
     return await _finish(ctx, intent, "self", reply)
+
+
+async def _whitelist_question(ctx, text: str, norm, c1: dict):
+    """-> Reply или None. Только справка по списку из KB; оператору не передаём."""
+    s = ctx.session
+    pending = getattr(s, "followup", None) == "wl_check"
+    if pending:
+        s.followup = None
+    name = wlist.extract_name(text) or wlist.extract_name(norm.text)
+    listed = wlist.mentions_list(text)
+    active = getattr(s, "wl_active", False)
+    if pending and not name:
+        t = re.sub(r"\s+", " ", text).strip(" ?!.")
+        # ответ на «Проверить сайт»: короткое название; ясный другой запрос идёт обычным путём
+        if t and len(t) <= 40 and len(t.split()) <= 4 and (c1["uncertain"] or c1["intent"] == 0):
+            name = t
+    if not name or not (pending or active or listed):
+        return None
+    if not pending and not active:
+        # упомянули белые списки, но ограничение у абонента не известно: смотрим флаг в профиле
+        try:
+            await s.ready()
+            active = bool((await s.stand.get_billing()).whitelist_flag)
+        except Exception:
+            active = False
+    ctx.stage("Ищу в списке…", "kb")
+    ctx.emit("route", {"decision": "self", "reason": "вопрос о сайте при белых списках", "escalation": None}, stage="route")
+    return wlist.reply(await wlist.load(ctx), name, active or pending, ctx)
 
 
 async def _run_self(ctx, intent: int) -> Reply:

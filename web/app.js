@@ -113,6 +113,149 @@
     setChips(p.chips);
     layout();
   }
+  // ---- панель «Белые списки»: bottom sheet поверх чата. Весь текст — через textContent.
+  var ICONS = {
+    gov: 'M3 10l9-6 9 6M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18', med: 'M9 3h6v6h6v6h-6v6H9v-6H3V9h6z',
+    food: 'M7 3v8M5 3v5a2 2 0 004 0V3M7 11v10M17 3c-2 2-2 6 0 8v10', edu: 'M2 9l10-5 10 5-10 5zM6 11v5c3 2 9 2 12 0v-5',
+    bank: 'M3 6h18v12H3zM3 10h18M6 15h4', transport: 'M5 4h14v12H5zM5 11h14M8 19v-3M16 19v-3',
+    net: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', other: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'
+  };
+  function icon(kind) {
+    var ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
+    s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('width', '20'); s.setAttribute('height', '20'); s.setAttribute('aria-hidden', 'true');
+    var p = document.createElementNS(ns, 'path'); p.setAttribute('d', ICONS[kind] || ICONS.other);
+    p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '1.8');
+    p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); s.appendChild(p); return s;
+  }
+  var L2C = [['sch', 'щ'], ['shch', 'щ'], ['zh', 'ж'], ['kh', 'х'], ['ts', 'ц'], ['ch', 'ч'], ['sh', 'ш'], ['yu', 'ю'], ['ya', 'я'], ['yo', 'е'], ['ye', 'е'],
+    ['a', 'а'], ['b', 'б'], ['v', 'в'], ['w', 'в'], ['g', 'г'], ['d', 'д'], ['e', 'е'], ['z', 'з'], ['i', 'и'], ['j', 'й'], ['k', 'к'], ['l', 'л'], ['m', 'м'], ['n', 'н'],
+    ['o', 'о'], ['p', 'п'], ['r', 'р'], ['s', 'с'], ['t', 'т'], ['u', 'у'], ['f', 'ф'], ['h', 'х'], ['c', 'к'], ['y', 'ы'], ['x', 'кс'], ['q', 'к']];
+  var C2L = { 'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p',
+    'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'c', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya' };
+  var QW = 'qwertyuiop[]asdfghjkl;\'zxcvbnm,.', RU = 'йцукенгшщзхъфывапролджэячсмитьбю';
+  function clean(t) { return String(t || '').toLowerCase().replace(/ё/g, 'е').replace(/[«»"'“”„.,!?;:()\[\]]/g, ' ').replace(/\s+/g, ' ').trim(); }
+  function lat2cyr(t) {
+    var out = '', i = 0;
+    while (i < t.length) {
+      var hit = false;
+      for (var k = 0; k < L2C.length; k++) { if (t.substr(i, L2C[k][0].length) === L2C[k][0]) { out += L2C[k][1]; i += L2C[k][0].length; hit = true; break; } }
+      if (!hit) { out += t.charAt(i); i++; }
+    }
+    return out;
+  }
+  function variants(t, layout) {
+    var c = clean(t), out = [c];
+    if (/[a-z]/.test(c)) out.push(clean(lat2cyr(c)));
+    if (/[а-я]/.test(c)) {
+      var lat = c.split('').map(function (ch) { return C2L.hasOwnProperty(ch) ? C2L[ch] : ch; }).join('');
+      out.push(clean(lat), clean(lat.replace(/ks/g, 'x')), clean(lat.replace(/k/g, 'c')));
+    }
+    if (layout) {
+      out.push(clean(c.split('').map(function (ch) { var i = QW.indexOf(ch); return i >= 0 ? RU.charAt(i) : ch; }).join('')));
+      out.push(clean(c.split('').map(function (ch) { var i = RU.indexOf(ch); return i >= 0 ? QW.charAt(i) : ch; }).join('')));
+    }
+    return out.filter(function (v) { return v; });
+  }
+  function matches(q, name, layout) {
+    var iv = variants(name, false);
+    return variants(q, layout).some(function (qq) {
+      if (qq.length < 2) return false;
+      return iv.some(function (v) {
+        var from = 0, idx;
+        while ((idx = v.indexOf(qq, from)) >= 0) {
+          var before = idx === 0 || !/[a-zа-я0-9_]/.test(v.charAt(idx - 1)), after = idx + qq.length >= v.length || !/[a-zа-я0-9_]/.test(v.charAt(idx + qq.length));
+          if (before && (qq.length > 3 || after)) return true;
+          from = idx + 1;
+        }
+        return false;
+      });
+    });
+  }
+  var sheetOpen = null;
+  function closeList() {
+    if (!sheetOpen) return;
+    var o = sheetOpen; sheetOpen = null;
+    document.removeEventListener('keydown', o.onKey, true);
+    o.back.remove();
+    if (o.opener && o.opener.focus) o.opener.focus({ preventScroll: true });
+  }
+  function openList(list, opener) {
+    closeList();
+    var host = document.querySelector('.phone') || document.body;
+    var back = el('div', 'sheet-back'), sheet = el('div', 'sheet');
+    sheet.setAttribute('role', 'dialog'); sheet.setAttribute('aria-modal', 'true'); sheet.setAttribute('aria-label', list.title || 'Список');
+    sheet.tabIndex = -1;
+    var top = el('div', 'sheet-top');
+    top.appendChild(el('div', 'grip'));
+    var hd = el('div', 'sheet-hd');
+    hd.appendChild(el('h2', null, (list.title || 'Список') + ' · ' + list.total));
+    var x = el('button', 'sheet-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Закрыть список'); x.onclick = closeList;
+    hd.appendChild(x); top.appendChild(hd);
+    top.appendChild(el('div', 'sheet-src', 'Источник: ' + (list.source || '')));
+    var inp = el('input', 'sheet-q'); inp.type = 'search'; inp.placeholder = 'Найти сервис: Яндекс, VTB, дневник…';
+    inp.setAttribute('aria-label', 'Поиск по названию сервиса'); inp.autocomplete = 'off'; inp.autocapitalize = 'none';
+    top.appendChild(inp);
+    var status = el('div', 'sheet-st'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); top.appendChild(status);
+    sheet.appendChild(top);
+    var body = el('div', 'sheet-body'); sheet.appendChild(body);
+    var rows = (list.groups || []).map(function (g) {
+      var d = el('details', 'grp'), sm = el('summary');
+      var ic = el('span', 'gi'); ic.appendChild(icon(g.icon)); sm.appendChild(ic);
+      sm.appendChild(el('span', 'gt', g.title)); sm.appendChild(el('span', 'gn', String(g.count)));
+      d.appendChild(sm);
+      var ul = el('ul'); var lis = (g.items || []).map(function (n) { var li = el('li', null, n); ul.appendChild(li); return { li: li, name: n }; });
+      d.appendChild(ul); body.appendChild(d);
+      return { d: d, lis: lis, g: g };
+    });
+    function render() {
+      var q = inp.value.trim(), shown = 0;
+      if (!q) {
+        rows.forEach(function (r) { r.d.hidden = false; r.d.open = false; r.lis.forEach(function (l) { l.li.hidden = false; }); });
+        status.textContent = 'Всего сервисов: ' + list.total + '. Откройте категорию или введите название.'; return;
+      }
+      [false, true].some(function (layout) {
+        shown = 0;
+        rows.forEach(function (r) {
+          var n = 0;
+          r.lis.forEach(function (l) { var m = matches(q, l.name, layout); l.li.hidden = !m; if (m) n++; });
+          r.d.hidden = n === 0; r.d.open = n > 0; shown += n;
+        });
+        return shown > 0 || clean(q).length < 4;
+      });
+      status.textContent = shown ? 'Найдено: ' + shown : '«' + q + '» в списке нет.';
+    }
+    inp.oninput = render; render();
+    back.appendChild(sheet); host.appendChild(back);
+    // закрытие: тап по затемнению, Esc, свайп вниз
+    back.addEventListener('click', function (e) { if (e.target === back) closeList(); });
+    var onKey = function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeList(); return; }
+      if (e.key !== 'Tab') return;
+      var f = Array.prototype.filter.call(sheet.querySelectorAll('button,input,summary'), function (n) { return !n.disabled && n.offsetParent !== null; });
+      if (!f.length) return;
+      var first = f[0], last = f[f.length - 1], cur = document.activeElement;
+      if (e.shiftKey && (cur === first || cur === sheet)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
+      else if (!sheet.contains(cur)) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    var y0 = null, dy = 0;
+    function start(e) { if (e.target === x || (e.target.closest && e.target.closest('.sheet-body') && body.scrollTop > 0)) return; y0 = e.touches[0].clientY; dy = 0; sheet.style.transition = 'none'; }
+    function move(e) {
+      if (y0 == null) return;
+      dy = e.touches[0].clientY - y0;
+      if (dy > 0) { sheet.style.transform = 'translateY(' + dy + 'px)'; if (e.cancelable && body.scrollTop <= 0) e.preventDefault(); } else { dy = 0; }
+    }
+    function end() {
+      if (y0 == null) return; y0 = null; sheet.style.transition = '';
+      if (dy > 90) closeList(); else sheet.style.transform = '';
+    }
+    sheet.addEventListener('touchstart', start, { passive: true });
+    sheet.addEventListener('touchmove', move, { passive: false });
+    sheet.addEventListener('touchend', end); sheet.addEventListener('touchcancel', end);
+    sheetOpen = { back: back, onKey: onKey, opener: opener };
+    sheet.focus({ preventScroll: true });
+  }
   function renderCard(t, c) {
     if (!c || !(c.title || c.why || (c.rows && c.rows.length) || (c.buttons && c.buttons.length) || c.tip || c.note)) return;   // пустую карточку не рисуем
     var card = el('div', 'card');
@@ -122,7 +265,16 @@
       row.appendChild(el('span', null, r.label == null ? '' : String(r.label))); row.appendChild(el('b', null, r.value == null ? '' : String(r.value)));
       card.appendChild(row);
     });
+    if (c.list && c.list.groups) {
+      var lb = el('button', 'pay', c.list.label || 'Открыть список'); lb.type = 'button';
+      lb.onclick = function () { openList(c.list, lb); };
+      card.appendChild(lb);
+    }
     (c.buttons || []).forEach(function (b) {
+      if (b.url) {   // ссылка только http(s): список на сайте, если стенд дал url
+        if (/^https?:\/\//i.test(b.url)) { var a = el('a', 'pay', b.label); a.href = b.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; card.appendChild(a); }
+        return;
+      }
       var btn = el('button', 'pay', b.label); btn.type = 'button';
       btn.onclick = function () {
         if (b.action || b.service_code) { requestAction(t, card, btn, b.action || b); }
@@ -305,7 +457,7 @@
       .catch(function () { turn = null; });
   }
   function resetChat() {
-    chat.textContent = ''; units = []; fade = null; turn = null; expanded = false; handoffOn = false; lastText = ''; setBusy(false); setStatus();
+    closeList(); chat.textContent = ''; units = []; fade = null; turn = null; expanded = false; handoffOn = false; lastText = ''; setBusy(false); setStatus();
     window.Dbg.reset(); renderDbg(); $('handoff').hidden = true; setChips(DEFAULT_CHIPS);
     costEl.textContent = 'стоимость диалога: 0,00 ₽'; costEl.title = '';
   }
