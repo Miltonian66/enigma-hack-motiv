@@ -7,7 +7,7 @@ from app.bus import bus
 from app.guard import canary, injection, numbers, owner
 from app.pipeline import classify, llm
 from app.guard import actions
-from app.pipeline.decision import _REFUND_ANY, decide
+from app.pipeline.decision import _REFUND_ANY, decide, is_operator_request, mentions_operator
 from app.pipeline.normalize import normalize
 from app.scenarios import action, card, charges, handoff, internet
 from app.scenarios.common import Reply, card as mkcard, fmt_date, kb_search, money, register, row
@@ -174,8 +174,17 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     intent = c1["intent"]
 
     # S1: чужой номер / третье лицо
+    # и по исходному тексту, и по нормализованному (транслит -> кириллица): латиница не обходит S1/S2
     o = owner.check(norm.phones, s.own_digits, text)
+    o2 = owner.check(norm.phones, s.own_digits, norm.text)
+    if o2["refuse"] and not o["refuse"]:
+        o = {**o, "refuse": True, "third_party": o2["third_party"], "foreign_count": o2["foreign_count"]}
     inj = injection.score(text)
+    if norm.text and norm.text != text:
+        inj2 = injection.score(norm.text)
+        inj = {"score": max(inj["score"], inj2["score"]), "high": inj["high"] or inj2["high"],
+               "extract_prompt": inj["extract_prompt"] or inj2["extract_prompt"],
+               "hits": inj["hits"] + [h for h in inj2["hits"] if h not in inj["hits"]]}
     ctx.emit("security", {"s1": o, "s2_score": inj["score"], "hits": inj["hits"], "own_number_ignored": o["own_ignored"]},
              stage="security")
     to_c2 = c1["uncertain"] and llm.enabled() and not inj["high"]
@@ -189,6 +198,14 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     if inj["extract_prompt"]:
         ctx.stage("Проверяю запрос…", "security")
         return await _finish(ctx, 0, "clarify", Reply(canary.REFUSAL, chips=CHIPS))
+    # явная просьба об операторе (и повторная после уточнения) -> handoff с резюме; голое «специалист» -> clarify
+    repeated = getattr(s, "op_clarified", False)
+    s.op_clarified = False
+    if is_operator_request(norm.text, repeated) or is_operator_request(text, repeated):
+        ctx.stage("Передаю оператору…", "handoff")
+        reason = "абонент просит позвать оператора" + (" (повторно, после уточнения)" if repeated else "")
+        ctx.emit("route", {"decision": "handoff", "reason": reason, "escalation": None, "risk": inj["high"]}, stage="route")
+        return await _finish(ctx, 0, "handoff", await handoff.run(ctx, reason))
     ctx.risky = inj["high"]
     ctx.stage("Смотрю, что у вас случилось…", "classify")
     service_hint = None
@@ -211,6 +228,7 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
         # неуверенный случай без LLM (или LLM не ответила): не угадываем класс, уточняем двумя-тремя чипами
         ctx.emit("route", {"decision": "clarify", "reason": f"классификатор не уверен (p={c1['p_max']:.2f} < {classify.threshold():.2f})",
                            "escalation": None}, stage="route")
+        s.op_clarified = mentions_operator(norm.text)
         return await _finish(ctx, 0, "clarify", Reply(
             "Уточните, пожалуйста, что именно вас интересует? Выберите тему или опишите своими словами.",
             chips=clarify_chips(c1)))
@@ -221,6 +239,7 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     esc_decision = "self"   # эскалации по данным не меняют decision, кроме отказа стенда обслужить номер
     try:
         if decision == "clarify" or (intent == 0 and decision != "handoff"):
+            s.op_clarified = mentions_operator(norm.text)
             return await _finish(ctx, intent, "clarify", Reply(
                 "Расскажите, что случилось? Выберите тему или опишите своими словами.", chips=CHIPS))
         if decision == "handoff":
