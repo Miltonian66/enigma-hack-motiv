@@ -191,7 +191,7 @@
     hd.appendChild(el('h2', null, (list.title || 'Список') + ' · ' + list.total));
     var x = el('button', 'sheet-x', '×'); x.type = 'button'; x.setAttribute('aria-label', 'Закрыть список'); x.onclick = closeList;
     hd.appendChild(x); top.appendChild(hd);
-    top.appendChild(el('div', 'sheet-src', 'Источник: ' + (list.source || '')));
+    top.appendChild(el('div', 'sheet-src', (list.source || '')));
     var inp = el('input', 'sheet-q'); inp.type = 'search'; inp.placeholder = 'Найти сервис: Яндекс, VTB, дневник…';
     inp.setAttribute('aria-label', 'Поиск по названию сервиса'); inp.autocomplete = 'off'; inp.autocapitalize = 'none';
     top.appendChild(inp);
@@ -211,7 +211,7 @@
       var q = inp.value.trim(), shown = 0;
       if (!q) {
         rows.forEach(function (r) { r.d.hidden = false; r.d.open = false; r.lis.forEach(function (l) { l.li.hidden = false; }); });
-        status.textContent = 'Всего сервисов: ' + list.total + '. Откройте категорию или введите название.'; return;
+        status.textContent = ''; return;
       }
       [false, true].some(function (layout) {
         shown = 0;
@@ -257,7 +257,7 @@
     sheet.focus({ preventScroll: true });
   }
   function renderCard(t, c) {
-    if (!c || !(c.title || c.why || (c.rows && c.rows.length) || (c.buttons && c.buttons.length) || c.tip || c.note)) return;   // пустую карточку не рисуем
+    if (!c || !(c.title || c.why || (c.rows && c.rows.length) || (c.buttons && c.buttons.length) || c.tip || c.note || (c.list && c.list.groups))) return;   // пустую карточку не рисуем
     var card = el('div', 'card');
     if (c.title || c.why) card.appendChild(el('div', 'why', c.title || c.why));
     (c.rows || []).forEach(function (r) {

@@ -86,6 +86,8 @@ def test_full_list_collapsed_in_card_with_all_fragments_and_source():
     assert {"Госключ", "ВТБ", "Дневник.ру", "Уфанет", "Ruwiki", "Рувики"} <= got
     assert {g["title"] for g in lst["groups"]} >= {"Госуслуги и госсервисы", "Медицина", "Еда", "Образование", "Банки", "Транспорт"}
     assert all(g["count"] == len(g["items"]) for g in lst["groups"])
+    assert not card.get("title")
+    assert SOURCE not in fin["text"]
     assert [b["label"] for b in card["buttons"]] == ["Проверить сайт"]    # url = None: ссылки не выдумываем
     assert not any(len(s) > 300 for s in [fin["text"]])
 
@@ -110,7 +112,9 @@ def test_yandex_not_in_stand_list():
     chat(c, "не работает интернет")
     for q in ("а где Яндекс?", "работает ли Яндекс", "проверь сайт yandex"):
         fin = chat(c, q)
-        assert "в текущем списке нет" in fin["text"] and SOURCE in fin["text"] and fin["decision"] == "self"
+        assert "в текущем списке нет" in fin["text"] and SOURCE not in fin["text"] and fin["decision"] == "self"
+        assert "белые списки" not in fin["text"].lower() and wl_card(fin)["list"]["label"] == "Открыть список"
+        assert not wl_card(fin)["buttons"] and not wl_card(fin).get("note") and not wl_card(fin).get("title")
         assert "Яндекс" in fin["text"] or "yandex" in fin["text"]
     from app.bus import bus
     assert not [e for e in bus.history(d) if e["type"] == "handoff"]
@@ -123,7 +127,7 @@ def test_service_from_list_found_any_case_and_layout(q, expect):
     chat(c, "не работает интернет")
     fin = chat(c, q)
     assert fin["text"].startswith("Да, есть в списке") and f"«{expect}»" in fin["text"]
-    assert "срок снятия неизвестен" in fin["text"]
+    assert "срок снятия неизвестен" not in fin["text"]
 
 
 def test_button_check_site_flow_no_handoff():

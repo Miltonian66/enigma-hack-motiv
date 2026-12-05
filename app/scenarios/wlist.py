@@ -146,27 +146,43 @@ def _answer(data: dict, name: str, hits: list) -> str:
     if hits:
         shown = "; ".join(f"«{n}» ({c})" for n, c in hits[:3])
         return f"Да, есть в списке: {shown}."
-    return f"«{nm}» в текущем списке нет ({SOURCE})."
+    return f"«{nm}» в текущем списке нет."     # источник — подписью карточки, не в тексте
 
 
 def reply(data: dict | None, name: str | None = None, active: bool = True, ctx=None) -> Reply:
-    parts = []
+    """Первый ответ диалога: объяснение + карточка (источник подписью, «Открыть список», «Проверить сайт»).
+    Повторные: только ответ на вопрос и одна компактная кнопка «Открыть список»."""
+    s = ctx.session if ctx is not None else None
+    again = bool(s is not None and getattr(s, "wl_explained", False))
+    if s is not None:
+        s.wl_explained = True
     if data is None:
+        if again:
+            return Reply("Список сервисов получить не удалось.")
         txt = (EXPLAIN + " Сам список получить не удалось.") if active else \
               "Список сервисов получить не удалось."
         return Reply(txt)
+    parts = []
     if name:
         parts.append(_answer(data, name, find(data, name)))
         if ctx is not None:
             ctx.session.facts.add_text(name, "слова абонента")
-    parts.append(EXPLAIN if active else "По вашему номеру белые списки сейчас не отмечены, но список сервисов такой.")
+    if not again:
+        parts.append(EXPLAIN if active else "По вашему номеру белые списки сейчас не отмечены, но список сервисов такой.")
+    elif not name:
+        parts.append("Список сервисов ниже.")
     groups = [{"title": c, "count": len(v), "icon": _icon(c), "items": list(v)} for c, v in data["cats"]]
+    if again:
+        c = card(None, [], [])
+        c["list"] = {"label": "Открыть список", "title": TITLE, "source": SOURCE,
+                     "total": data["total"], "groups": groups}
+        return Reply("\n".join(parts), [c])
     btns = []
     if ctx is not None:
         btns.append(text_button(ctx, "Проверить сайт", "wl_ask"))
     if data.get("url"):
         btns.append({"label": "Список на сайте", "url": data["url"]})
-    c = card(TITLE, [], btns, note="Источник: " + SOURCE + ".")
+    c = card(None, [], btns, note="Источник: " + SOURCE + ".")
     c["list"] = {"label": f"Открыть список ({data['total']})", "title": TITLE, "source": SOURCE,
                  "total": data["total"], "groups": groups}
     return Reply("\n".join(parts), [c])
