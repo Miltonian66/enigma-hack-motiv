@@ -124,3 +124,18 @@ def test_events_order_and_audience():
     assert types.index("classifier") < types.index("stage") < types.index("message")
     assert any(e["type"] == "message" and e["audience"] == "user" for e in evs)
     assert all(e["audience"] != "debug" or e["type"] != "message" for e in evs)
+
+
+@pytest.mark.parametrize("n", [12, 13])
+def test_stand_login_403_is_handoff(monkeypatch, n):
+    """Абонент 12 (10003) и 13 (10030): вход 403 -> передача оператору, decision=handoff (не self)."""
+    from app import testmain
+    for k, v in {"TEST_API": "1", "TEST_API_KEY": "k" * 20, "STAND_MODE": "mock"}.items():
+        monkeypatch.setenv(k, v)
+    with TestClient(testmain.app, client=("127.0.0.1", 40000)) as c:
+        r = c.post("/api/test/session", headers={"X-Test-Key": "k" * 20}, json={"msisdn": f"90000000{n}"})
+        assert r.status_code == 200, r.text
+        r = c.post("/api/chat", json={"dialog_id": r.json()["dialog_id"], "text": "У меня не работает интернет, что делать?"})
+        fin = json.loads(r.text.strip().split("\n")[-1])
+        assert fin["decision"] == "handoff", fin
+        assert "оператор" in fin["text"].lower()

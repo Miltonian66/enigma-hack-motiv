@@ -198,6 +198,7 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
     decision = decide(norm.text, intent)
     ctx.emit("route", {"decision": decision, "reason": f"намерение {intent} {INTENT_NAMES.get(intent, '')}",
                        "escalation": None, "risk": ctx.risky}, stage="route")
+    esc_decision = "self"   # эскалации по данным не меняют decision, кроме отказа стенда обслужить номер
     try:
         if decision == "clarify" or (intent == 0 and decision != "handoff"):
             return await _finish(ctx, intent, "clarify", Reply(
@@ -209,13 +210,14 @@ async def handle(session, text: str, on_first_status=lambda: None) -> dict:
         reply = await _run_self(ctx, intent)
     except StandHandoff as e:
         reply = Reply(escalate=f"номер нельзя обслужить в чате ({e.code})")
+        esc_decision = "handoff"   # вход 403 (абонент 12/13): абонента передаём оператору
     except (StandError, asyncio.TimeoutError, OSError) as e:
         reply = Reply(escalate=f"стенд недоступен: {type(e).__name__}")
     except Exception as e:  # сценарий упал: не оставляем абонента без ответа
         ctx.emit("security", {"error": f"{type(e).__name__}: {e}"}, stage="error")
         reply = Reply(escalate=f"внутренняя ошибка: {type(e).__name__}")
     if reply.escalate:
-        return await _escalate(ctx, intent, "self", reply)
+        return await _escalate(ctx, intent, esc_decision, reply)
     return await _finish(ctx, intent, "self", reply)
 
 

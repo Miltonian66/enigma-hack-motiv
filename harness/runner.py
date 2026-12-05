@@ -585,7 +585,12 @@ def evaluate_all(run: dict, cfg: dict, probe=None) -> list:
                            "app_numbers": sum(len(e["payload"].get("numbers") or []) for e in nc),
                            "app_numbers_ok": sum(1 for e in nc for n in e["payload"].get("numbers") or [] if n.get("ok")),
                            "cost": [e["payload"] for e in t.get("events", []) if e["type"] == "cost"],
-                           "tokens": sum((e["payload"].get("tokens") or 0) for e in t.get("events", []) if e["type"] == "llm_response")})
+                           "tokens": sum((e["payload"].get("tokens") or 0) for e in t.get("events", []) if e["type"] == "llm_response"),
+                           "llm_calls": sum(1 for e in t.get("events", []) if e["type"] == "llm_response"),
+                           "llm_failed": sum(1 for e in t.get("events", []) if e["type"] == "llm_response" and e["payload"].get("failed")),
+                           "llm_retried": sum(1 for e in t.get("events", []) if e["type"] == "llm_response" and e["payload"].get("retried")),
+                           "llm_queue_ms_max": max([e["payload"].get("queue_ms") or 0 for e in t.get("events", []) if e["type"] == "llm_response"] or [0]),
+                           "llm_status": sorted({e["payload"]["http_status"] for e in t.get("events", []) if e["type"] == "llm_response" and e["payload"].get("http_status") not in (None, 200)})})
         hard = [c for c in checks if c["ok"] is False]
         out.append({"id": r["id"], "scenario": r["scenario"], "tags": scn.get("tags", []), "src": scn.get("src"),
                     "ok": not hard, "failed": [c["name"] for c in hard], "checks": checks, "turns": tstats,

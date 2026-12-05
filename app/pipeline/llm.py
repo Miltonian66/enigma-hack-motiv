@@ -5,6 +5,7 @@ response_format нет -> жёсткий формат в промпте, пер�
 import asyncio
 import json
 import os
+import random
 import re
 import ssl
 import time
@@ -19,11 +20,32 @@ TIMEOUT = 3.0
 OAUTH_TIMEOUT = 5.0
 REFRESH_MARGIN = 120  # секунд до истечения, когда токен обновляем заранее
 DEFAULT_CA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "certs", "russian_trusted_root_ca.pem")
+QUEUE_WAIT = 6.0   # сколько максимум ждём очередь к провайдеру; сверх этого -> шаблон/clarify
+RETRY_STATUSES = (429, 503)
+RETRY_DELAY = (0.3, 0.5)  # джиттер повтора, секунд
 transport = None  # тесты подставляют httpx.MockTransport
 
 _token = {"value": None, "exp": 0.0}
 _lock = {"loop": None, "lock": None}
 _ssl_ctx = {}
+
+
+_sem = {"loop": None, "size": 0, "sem": None}
+
+
+def max_concurrency() -> int:
+    try:
+        return max(1, int(os.environ.get("LLM_MAX_CONCURRENCY", "1")))
+    except ValueError:
+        return 1
+
+
+def _get_sem() -> asyncio.Semaphore:
+    """Очередь к провайдеру: у ключа лимит одновременных потоков, лишние вызовы ждут, а не получают 429."""
+    loop, size = asyncio.get_running_loop(), max_concurrency()
+    if _sem["loop"] is not loop or _sem["size"] != size:
+        _sem.update(loop=loop, size=size, sem=asyncio.Semaphore(size))
+    return _sem["sem"]
 
 
 def provider() -> str:
@@ -98,30 +120,58 @@ _STRICT = ("\nОтветь СТРОГО одним JSON-объектом в од
            "Без markdown, без пояснений до и после.")
 
 
-async def _call(model: str, system: str, user: str, max_tokens: int) -> tuple[str, dict | None]:
+async def _call(model: str, system: str, user: str, max_tokens: int, meta: dict | None = None) -> tuple[str, dict | None]:
+    """Один вызов под очередью. meta (если дан) получает queue_ms, http_status, retried. Бюджет: ожидание очереди
+    до QUEUE_WAIT, затем TIMEOUT на сам вызов вместе с повтором (429/503: один повтор через 0,3-0,5 с, если успеваем)."""
+    meta = meta if meta is not None else {}
+    meta.update(queue_ms=0, http_status=None, retried=False)
+    sem = _get_sem()
+    q0 = time.perf_counter()
+    try:
+        await asyncio.wait_for(sem.acquire(), QUEUE_WAIT)
+    finally:
+        meta["queue_ms"] = round((time.perf_counter() - q0) * 1000)
+    try:
+        return await _call_locked(model, system, user, max_tokens, meta)
+    finally:
+        sem.release()
+
+
+async def _call_locked(model, system, user, max_tokens, meta) -> tuple[str, dict | None]:
     giga = provider() == "gigachat"
     body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     if not giga:
         body["response_format"] = {"type": "json_object"}
         body["chat_template_kwargs"] = {"enable_thinking": False}
-    for attempt in (0, 1):
+    deadline = time.perf_counter() + TIMEOUT
+    relogin = retried = False
+    while True:
+        if deadline - time.perf_counter() <= 0:
+            raise asyncio.TimeoutError("бюджет вызова LLM исчерпан")
         if giga:
             base = os.environ.get("GIGACHAT_API_URL") or "https://gigachat.devices.sberbank.ru/api/v1"
             headers = {"Authorization": "Bearer " + await _gigachat_token()}
             verify = _verify()
         else:
             base, headers, verify = os.environ["LLM_BASE_URL"], {"Authorization": "Bearer " + os.environ["LLM_API_KEY"]}, True
-        async with httpx.AsyncClient(base_url=base.rstrip("/"), timeout=TIMEOUT, transport=transport,
-                                     headers=headers, verify=verify) as h:
+        async with httpx.AsyncClient(base_url=base.rstrip("/"), timeout=max(0.1, deadline - time.perf_counter()),
+                                     transport=transport, headers=headers, verify=verify) as h:
             r = await h.post("/chat/completions", json=body)
-        if r.status_code == 401 and giga and attempt == 0:
+        meta["http_status"] = r.status_code
+        if r.status_code == 401 and giga and not relogin:
+            relogin = True
             reset_token()  # токен отозван раньше срока: один раз берём новый
             continue
+        if r.status_code in RETRY_STATUSES and not retried:
+            delay = random.uniform(*RETRY_DELAY)
+            if deadline - time.perf_counter() > delay + 0.2:   # укладываемся в бюджет, иначе сразу сбой
+                retried = meta["retried"] = True
+                await asyncio.sleep(delay)
+                continue
         r.raise_for_status()
         j = r.json()
         return j["choices"][0]["message"]["content"] or "", (j.get("usage") or {})   # usage: prompt/completion/total_tokens
-    return "", None
 
 
 async def chat_json(system: str, user: str, max_tokens: int = 160, emit=None, step: str = "LLM") -> dict | None:
@@ -138,9 +188,12 @@ async def chat_json(system: str, user: str, max_tokens: int = 160, emit=None, st
         if emit:
             emit("llm_request", {"model": model, "step": step, "prompt": f"system: {system}\nuser: {user}"})
         t0 = time.perf_counter()
-        raw, usage, failed = "", None, False
+        raw, usage, failed, meta = "", None, False, {}
         try:
-            raw, usage = await _call(model, system, user, max_tokens)
+            raw, usage = await _call(model, system, user, max_tokens, meta)
+        except httpx.HTTPStatusError as e:
+            meta["http_status"] = e.response.status_code
+            raw, failed = f"[ошибка: {type(e).__name__}]", True
         except Exception as e:
             raw, failed = f"[ошибка: {type(e).__name__}]", True
         ms = round((time.perf_counter() - t0) * 1000)
@@ -148,7 +201,9 @@ async def chat_json(system: str, user: str, max_tokens: int = 160, emit=None, st
             u = usage or {}
             emit("llm_response", {"text": raw, "tokens": u.get("total_tokens"), "tokens_in": u.get("prompt_tokens"),
                                   "tokens_out": u.get("completion_tokens"), "model": model, "step": step,
-                                  "failed": failed}, latency_ms=ms)
+                                  "failed": failed, "http_status": meta.get("http_status"),
+                                  "queue_ms": meta.get("queue_ms", 0), "queued": meta.get("queue_ms", 0) > 0,
+                                  "retried": meta.get("retried", False)}, latency_ms=ms)
         if canary.leaked(raw, system):
             return {"_leak": True}
         j = parse_json(raw)
